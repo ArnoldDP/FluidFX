@@ -28,6 +28,7 @@ namespace FluidFX::BodyMesh
 			std::uint32_t                 refreshes{ 0 };
 
 			std::vector<NiPoint3>                     bind;     // skin-space positions
+			std::vector<std::array<float, 2>>         uv;       // texture coordinates (coating atlas)
 			std::vector<std::array<std::uint16_t, 4>> bones;    // skin-instance bone indices
 			std::vector<std::array<float, 4>>         weights;
 			std::vector<std::array<std::uint32_t, 3>> tris;     // local vertex indices
@@ -50,6 +51,7 @@ namespace FluidFX::BodyMesh
 		std::uint64_t              g_generation{ 1 };
 		std::vector<Float4>        g_skinned;
 		std::vector<std::uint32_t> g_tris, g_adjStart, g_adjList;
+		std::vector<Float2>        g_uvs;
 		std::vector<BodyInfo>      g_info;
 		std::string                g_status{ "Mesh: no bodies" };
 
@@ -253,10 +255,13 @@ namespace FluidFX::BodyMesh
 				return false;
 			}
 
+			const bool hasUV = desc.HasFlag(RE::BSGraphics::Vertex::VF_UV);
+			const auto uvOffset = hasUV ? desc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_TEXCOORD0) : 0u;
 			b.dynamic = netimmerse_cast<RE::BSDynamicTriShape*>(a_geo) != nullptr;
 			b.label = a_name;
 			b.numBones = data->GetBoneCount();
 			b.bind.resize(count);
+			b.uv.assign(count, { 0.0f, 0.0f });
 			b.bones.assign(count, { 0, 0, 0, 0 });
 			b.weights.assign(count, { 0, 0, 0, 0 });
 			std::vector<std::array<std::uint8_t, 4>> local(count);
@@ -270,6 +275,12 @@ namespace FluidFX::BodyMesh
 					std::uint16_t hp[3];
 					std::memcpy(hp, vx, sizeof(hp));
 					b.bind[v] = { HalfToFloat(hp[0]), HalfToFloat(hp[1]), HalfToFloat(hp[2]) };
+				}
+				if (hasUV && uvOffset + 4 <= stride) {
+					std::uint16_t huv[2];  // texture coordinates are always half precision
+					std::memcpy(huv, vx + uvOffset, sizeof(huv));
+					const float u = HalfToFloat(huv[0]), w = HalfToFloat(huv[1]);
+					b.uv[v] = { std::isfinite(u) ? u : 0.0f, std::isfinite(w) ? w : 0.0f };
 				}
 				std::uint16_t hw[4];
 				std::memcpy(hw, vx + skinOffset, sizeof(hw));
@@ -436,11 +447,13 @@ namespace FluidFX::BodyMesh
 		{
 			++g_generation;
 			g_tris.clear();
+			g_uvs.clear();
 			g_adjStart.clear();
 			g_adjList.clear();
 			std::uint32_t vOff = 0, tOff = 0;
 			for (const auto& b : g_bodies) {
 				for (const auto& t : b.tris) g_tris.insert(g_tris.end(), { t[0] + vOff, t[1] + vOff, t[2] + vOff, 0u });
+				for (std::size_t v = 0; v < b.bind.size(); ++v) g_uvs.push_back(v < b.uv.size() ? Float2{ b.uv[v][0], b.uv[v][1] } : Float2{});
 				const auto listBase = static_cast<std::uint32_t>(g_adjList.size());
 				for (std::size_t v = 0; v < b.bind.size(); ++v) g_adjStart.push_back(b.adjStart[v] + listBase);
 				for (auto t : b.adjList) g_adjList.push_back(t + tOff);
@@ -551,6 +564,7 @@ namespace FluidFX::BodyMesh
 
 	const std::vector<Float4>&        Skinned() { return g_skinned; }
 	const std::vector<std::uint32_t>& Triangles() { return g_tris; }
+	const std::vector<Float2>&        UVs() { return g_uvs; }
 	const std::vector<std::uint32_t>& AdjStart() { return g_adjStart; }
 	const std::vector<std::uint32_t>& AdjList() { return g_adjList; }
 	const std::vector<BodyInfo>&      Bodies() { return g_info; }

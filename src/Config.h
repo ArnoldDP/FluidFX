@@ -115,6 +115,24 @@ namespace FluidFX
 		bool  skipInternalScenes{ false };  // mirror OCum: no external shot during vaginal/anal/oral
 	};
 
+	struct CoatSettings
+	{
+		bool  enabled{ true };
+		int   resolution{ 512 };      // texels per body (atlas tile side)
+		float spread{ 2.5f };         // footprint of one particle, relative to its radius
+		float blur{ 1.5f };           // extra blur in the atlas (texels)
+		float fullHeight{ 0.25f };    // coverage (units) that counts as a full layer of fluid
+		float opacity{ 3.0f };        // how quickly thicker coverage turns opaque
+		float bump{ 1.0f };           // relief from the coverage
+		float specular{ 1.0f };
+		float brightness{ 1.0f };
+		float wetTime{ 20.0f };       // seconds the wet trace takes to fade (to ~1/3)
+		float wetDarken{ 0.25f };     // how much wet skin darkens
+		float wetGloss{ 0.85f };      // smoothness of the wet highlight
+		float offset{ 0.05f };        // the layer sits this far above the skin (units)
+		float depthSlack{ 2.0f };     // occlusion slack against the scene (units)
+	};
+
 	struct Settings
 	{
 		bool  enabled{ true };
@@ -161,6 +179,7 @@ namespace FluidFX
 		float filmSpread{ 2.0f };          // fluid on actors drawn as flat discs this much wider (0 = off)
 		bool  flattenWorldFilm{ false };   // also draw fluid on the world as flat discs (off = 3D puddles)
 		bool  flattenActorFilm{ true };    // draw fluid on characters as flat discs (off = 3D like the world)
+		CoatSettings coat;  // fluid on characters drawn as a layer on the skin (FluidCoat.hlsl)
 		float shapeSmoothing{ 0.6f };      // weight of this frame's particle shape (lower = steadier)
 		int   depthStabilize{ 2 };         // px: nearest-depth filter over scene depth (fills dithered actors)
 		float depthBias{ 0.5f };           // slack when testing fluid against scene depth (units)

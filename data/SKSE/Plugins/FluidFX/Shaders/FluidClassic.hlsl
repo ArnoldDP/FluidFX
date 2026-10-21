@@ -1068,8 +1068,16 @@ void CSExport(uint3 id : SV_DispatchThreadID)
 		FilmFrame(c, base, n);
 		o.normal = n;
 		o.flags |= FLAG_STUCK;
-		if (c.attach >= 0 || IsMesh(c.attach) || c.attach == -3)
-			o.flags |= FLAG_MESH;  // on a character: FluidFX draws it as a coating
+		if (IsMesh(c.attach)) {
+			// on a skin triangle, in FluidFX's convention: the coating pass splats it into that
+			// body's texture space (FLAG_MESH: attachBones = triangle, local0 = b1, b2, offset)
+			o.flags |= FLAG_MESH;
+			o.attachBones = MeshTri(c.attach);
+			o.local0 = c.local;
+			o.attachGen = MeshGeneration;
+		} else if (c.attach >= 0 || c.attach == -3) {
+			o.flags |= FLAG_ATTACHED;  // on a character, riding a bone (or about to be placed)
+		}
 		o.wet = saturate((ResidueLife(pr) - c.age) / 3.0);  // residue fades out at the end of its life
 	}
 	uOut[id.x] = o;

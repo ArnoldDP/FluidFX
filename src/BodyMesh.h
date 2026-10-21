@@ -20,6 +20,10 @@ namespace FluidFX::BodyMesh
 	{
 		float x, y, z, w;
 	};
+	struct Float2
+	{
+		float u, v;
+	};
 
 	// Matches the HLSL BodyInfo struct (32 bytes).
 	struct BodyInfo
@@ -39,6 +43,7 @@ namespace FluidFX::BodyMesh
 	// Current frame data (all bodies concatenated in body-table order).
 	const std::vector<Float4>&        Skinned();     // per vertex, world space
 	const std::vector<std::uint32_t>& Triangles();   // 4 per triangle: v0, v1, v2 (global), 0
+	const std::vector<Float2>&        UVs();         // per vertex texture coordinates (static, like Triangles)
 	const std::vector<std::uint32_t>& AdjStart();    // per vertex + 1: CSR offsets into AdjList
 	const std::vector<std::uint32_t>& AdjList();     // triangles touching each vertex (global)
 	const std::vector<BodyInfo>&      Bodies();

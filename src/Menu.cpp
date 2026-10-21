@@ -104,6 +104,30 @@ namespace FluidFX::Menu
 				g_dirtySettings |= Slider("Max stretch", &s.maxStretch, 1.0f, 8.0f, "Longest to shortest axis cap.");
 				g_dirtySettings |= Slider("Motion stretch", &s.motionStretch, 0.0f, 3.0f, "Loose airborne drops stretched along their path.");
 				g_dirtySettings |= Slider("Film spread", &s.filmSpread, 0.0f, 4.0f, "Fluid on actors drawn as flat discs this much wider, so a sparse coating joins into one layer.");
+				ImGui::SeparatorText("Coating on characters");
+				g_dirtySettings |= ImGui::Checkbox("Draw fluid on skin as a coating", &s.coat.enabled);
+				Tooltip("Fluid that has landed on a character is painted onto the skin itself (in the body's texture space) instead of drawn as particles: it follows the body exactly, with a wet sheen where fluid has been. Strands, drips and fluid in the air are still particles.");
+				if (s.coat.enabled) {
+					const int resOptions[] = { 256, 512, 1024 };
+					int resIdx = s.coat.resolution <= 256 ? 0 : (s.coat.resolution <= 512 ? 1 : 2);
+					const char* resNames[] = { "256 (low)", "512", "1024 (high, 4x memory)" };
+					if (ImGui::Combo("Coating detail", &resIdx, resNames, 3)) {
+						s.coat.resolution = resOptions[resIdx];
+						g_dirtySettings = true;
+					}
+					g_dirtySettings |= Slider("Coating spread", &s.coat.spread, 1.0f, 6.0f, "How far each landed particle spreads on the skin, relative to its size. Higher = smoother, more connected coating.");
+					g_dirtySettings |= Slider("Coating blur", &s.coat.blur, 0.0f, 6.0f, "Extra softening of the coating's edges and bumps (texels).");
+					g_dirtySettings |= Slider("Full layer height", &s.coat.fullHeight, 0.02f, 1.5f, "How much fluid counts as a full, milky layer. Lower = thin coverage already looks like fluid.");
+					g_dirtySettings |= Slider("Coating opacity", &s.coat.opacity, 0.2f, 10.0f, "How quickly thicker fluid hides the skin underneath.");
+					g_dirtySettings |= Slider("Coating relief", &s.coat.bump, 0.0f, 4.0f, "Bumps and edges from the fluid's thickness.");
+					g_dirtySettings |= Slider("Coating highlights", &s.coat.specular, 0.0f, 3.0f, "Strength of the wet highlights.");
+					g_dirtySettings |= Slider("Coating brightness", &s.coat.brightness, 0.25f, 4.0f, "Brightness of the fluid layer (on top of each profile's own brightness).");
+					g_dirtySettings |= Slider("Wet trace time", &s.coat.wetTime, 1.0f, 120.0f, "How long skin stays wet where fluid has been.", "%.0f s");
+					g_dirtySettings |= Slider("Wet darkening", &s.coat.wetDarken, 0.0f, 0.8f, "How much wet skin darkens.");
+					g_dirtySettings |= Slider("Wet gloss", &s.coat.wetGloss, 0.0f, 1.0f, "How sharp and glossy the wet highlight is.");
+					g_dirtySettings |= Slider("Coating lift", &s.coat.offset, 0.0f, 0.5f, "How far the coating sits above the skin. Raise if it flickers into the skin.", "%.2f");
+					g_dirtySettings |= Slider("Coating depth slack", &s.coat.depthSlack, 0.25f, 8.0f, "Slack when hiding the coating behind things in front of the skin.");
+				}
 				g_dirtySettings |= ImGui::Checkbox("Flat discs on characters", &s.flattenActorFilm);
 				Tooltip("On: fluid on characters is drawn as flat discs hugging the skin. Off: 3D blobs shaped by their neighbours, like puddles on the world.");
 				g_dirtySettings |= ImGui::Checkbox("Flat discs on the world too", &s.flattenWorldFilm);

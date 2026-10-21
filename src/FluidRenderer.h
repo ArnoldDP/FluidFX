@@ -147,6 +147,33 @@ namespace FluidFX
 		bool CompileShaders();
 		bool EnsureSceneCopy(ID3D11Texture2D* a_src);
 		bool EnsureSurfaceTargets(UINT a_width, UINT a_height);
+		// coating: fluid on characters painted onto the skin (FluidCoat.hlsl). Returns true if drawn.
+		bool RenderCoat(ID3D11RenderTargetView* a_target, ID3D11RenderTargetView* a_motionVectors, const Settings& a_settings,
+			ID3D11ShaderResourceView* a_sceneDepth, float a_resX, float a_resY);
+		bool EnsureCoat(UINT a_tileRes);
+		struct Coat
+		{
+			static constexpr UINT kTiles = 4;  // 4 x 4 bodies
+			bool     shadersOk{ false };
+			bool     active{ false };          // drawn this frame (particles on skin are then skipped)
+			bool     prevValid{ false };
+			bool     clearWet{ true };
+			UINT     tileRes{ 0 };
+			UINT     prevCapacity{ 0 };
+			ComPtr<ID3D11Texture2D>           aTex, bTex, aTmp, bTmp, wetTex;
+			ComPtr<ID3D11RenderTargetView>    aRTV, bRTV;
+			ComPtr<ID3D11ShaderResourceView>  aSRV, bSRV, aTmpSRV, bTmpSRV, wetSRV;
+			ComPtr<ID3D11UnorderedAccessView> aUAV, bUAV, aTmpUAV, bTmpUAV, wetUAV;
+			ComPtr<ID3D11Buffer>              uv, bodies, prev, normals, cb;
+			ComPtr<ID3D11ShaderResourceView>  uvSRV, bodiesSRV, prevSRV, normalsSRV;
+			ComPtr<ID3D11UnorderedAccessView> normalsUAV;
+			ComPtr<ID3D11VertexShader>        vsDeposit, vsCoat;
+			ComPtr<ID3D11PixelShader>         psDeposit, psCoat;
+			ComPtr<ID3D11ComputeShader>       csBlur, csWet, csNormals;
+			ComPtr<ID3D11BlendState>          addBlend, coatBlend, coatBlendMV;
+			UINT                              normalsCapacity{ 0 };
+		} coat;
+
 		void RenderSurface(ID3D11RenderTargetView* a_target, uint32_t a_count, const Settings& a_settings, ID3D11ShaderResourceView* a_sceneDepth,
 			ID3D11RenderTargetView* a_motionVectors);
 

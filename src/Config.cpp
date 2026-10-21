@@ -18,13 +18,16 @@ namespace FluidFX
 		pulsesMin, pulsesMax, pulseDuration, intervalMin, intervalMax, intensityFalloff,
 		flowDuration, useNumArgAsIntensity, skipInternalScenes)
 
+	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(CoatSettings,
+		enabled, resolution, spread, blur, fullHeight, opacity, bump, specular, brightness, wetTime, wetDarken, wetGloss, offset, depthSlack)
+
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings,
 		enabled, capacity, reverseZ, collisionThickness, depthCollision, worldGravity, lightDir, ambient,
 		bodyAttach, attachReachScale, attachActorRange, meshAttach, meshReach, renderMode, renderStage, specularAA, drawUnjittered, cameraSource, surfaceSmoothing, maxBlurRadius,
 		pbfEnabled, pbfIterations, pbfKernelScale,
 		solver, substeps, classicIterations, capsuleScale, depthWorldOnly, actorMargin, meshAttachDistance, emitClearance, surfaceTracking, surfaceOffset,
 		renderRadiusScale, ropeTubes, actorBondMeshes, particleTrails, trailLength, trailWidth, trailMinSpeed, smoothIterations, edgeDepth, strandRoundness, curvatureIterations, curvatureStrength, edgeSoftness, normalRadius, thicknessSmoothing, temporalBlend, stretchAmount, maxStretch,
-		motionStretch, filmSpread, flattenWorldFilm, flattenActorFilm, shapeSmoothing, depthStabilize, depthBias, filmDepthSlack)
+		motionStretch, filmSpread, flattenWorldFilm, flattenActorFilm, shapeSmoothing, depthStabilize, depthBias, filmDepthSlack, coat)
 
 	std::filesystem::path Config::Root()
 	{

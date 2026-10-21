@@ -69,6 +69,8 @@ VSOut VSSurface(uint vid : SV_VertexID)
 	Particle p = Particles[slot];
 	if ((p.flags & FLAG_ALIVE) == 0 || p.wet <= 0.0f)
 		return o;
+	if (DrawPad > 0.5f && (p.flags & FLAG_MESH))
+		return o;  // on a skin triangle: drawn by the coating pass (FluidCoat.hlsl) instead
 
 	Profile pr = Profiles[p.profile];
 
