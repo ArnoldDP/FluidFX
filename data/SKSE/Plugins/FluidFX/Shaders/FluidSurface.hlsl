@@ -30,6 +30,7 @@ cbuffer DrawCB : register(b1)
 	float2 DrawResScale;
 	float  CoatActive;  // 1 = fluid on skin triangles is drawn by the coating pass instead
 	float  DrawPad2;
+	float4 TrailParams; // trails: seconds of path behind a drop (0 = off), max length (units), tail radius, min speed
 };
 
 #define NO_DEPTH 1e9f
@@ -286,6 +287,83 @@ VSOut VSBond(uint vid : SV_VertexID)
 	o.amount = 1.0f / (grow * grow * grow);
 	o.pos = mul(DrawViewProj, float4(wr, 1.0f));
 	o.rel = wr;
+	return o;
+}
+
+// Trails: a fast drop that isn't part of a strand leaves a tapering tail along the path it just
+// flew. The path is run backwards ballistically (x(-t) = x - v t + g t^2 / 2), so a falling drop's
+// tail curves with its arc instead of being a straight streak. Two tapered round-cone pieces per drop,
+// drawn into the same targets as the drops, so the tail smooths into its drop.
+VSOut VSTrail(uint vid : SV_VertexID)
+{
+	VSOut o = (VSOut)0;
+	if (TrailParams.x <= 0.0f)
+		return o;
+	uint instance = vid / 12u;
+	uint piece = (vid / 6u) % 2u;
+	uint corner = vid % 6u;
+	if (instance >= RangeCount)
+		return o;
+	uint slot = (RangeStart + instance) % Capacity;
+	Particle p = Particles[slot];
+	if ((p.flags & FLAG_ALIVE) == 0 || p.wet <= 0.0f || (p.flags & (FLAG_STUCK | FLAG_ON_ACTOR)))
+		return o;
+	Profile pr = Profiles[p.profile];
+	// part of a strand: the strand already draws the connection
+	if (p.parentSerial != 0 && pr.stringiness > 0.05f) {
+		Particle q = Particles[p.parent];
+		if ((q.flags & FLAG_ALIVE) && q.serial == p.parentSerial && (q.flags & FLAG_STUCK) == 0)
+			return o;
+	}
+	float speed = length(p.vel);
+	float minSpeed = max(TrailParams.w, 1.0f);
+	if (speed <= minSpeed)
+		return o;
+	float fade = smoothstep(minSpeed, minSpeed * 2.0f, speed);  // grows in, no pop at the threshold
+	float T = min(TrailParams.x, TrailParams.y / speed) * fade;
+	if (T <= 1e-4f)
+		return o;
+	float3 g = float3(0, 0, -Gravity * pr.gravity);
+	float  t0 = T * piece * 0.5f, t1 = T * (piece + 1u) * 0.5f;
+	float3 A = p.pos - p.vel * t0 + 0.5f * g * t0 * t0 - EyePos;
+	float3 B = p.pos - p.vel * t1 + 0.5f * g * t1 * t1 - EyePos;
+	float  taper = saturate(TrailParams.z);
+	float  ra = p.radius * lerp(1.0f, taper, t0 / T);
+	float  rb = p.radius * lerp(1.0f, taper, t1 / T);
+	float  rMax = max(ra, rb);
+	float  w = max(mul(ViewProj, float4((A + B) * 0.5f, 1.0f)).w, 0.01f);
+	float  pixR = rMax * ProjScaleY * Screen.y * 0.5f / w;
+	float  grow = pixR < MinPixelRadius ? MinPixelRadius / max(pixR, 1e-3f) : 1.0f;
+	ra *= grow;
+	rb *= grow;
+	rMax *= grow;
+
+	float3 v = normalize((A + B) * 0.5f);
+	float3 axis = B - A;
+	float  axisLen = length(axis);
+	float3 ax = axisLen > 1e-4f ? axis / axisLen : ViewUp;
+	float3 side = cross(ax, v);
+	if (length(side) < 1e-4f) {
+		ax = ViewUp;
+		side = ViewRight;
+	} else {
+		side = normalize(side);
+	}
+	static const float2 corners[6] = { float2(0, -1), float2(0, 1), float2(1, 1), float2(0, -1), float2(1, 1), float2(1, -1) };
+	float2 cc = corners[corner];
+	float  pad = rMax * 1.15f;
+	float3 worldRel = lerp(A - ax * pad, B + ax * pad, cc.x) + side * pad * cc.y - v * rMax;
+	o.kind = 0u;
+	o.a = A;
+	o.b = B;
+	o.radii = float2(ra, rb);
+	o.profile = p.profile;
+	o.vel = p.vel;
+	o.film = 0u;
+	o.alpha = fade / grow;
+	o.amount = fade / (grow * grow * grow);
+	o.pos = mul(DrawViewProj, float4(worldRel, 1.0f));
+	o.rel = worldRel;
 	return o;
 }
 

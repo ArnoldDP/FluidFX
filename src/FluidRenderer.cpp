@@ -75,6 +75,7 @@ namespace FluidFX
 			float resScale[2];
 			float coatActive;  // fluid on skin is drawn by the coating, not as particles
 			float pad2;
+			float trail[4];    // seconds of path (0 = off), max length, taper, min speed
 		};
 
 		// Everything this renderer touches on the immediate context, saved and put back afterwards.
@@ -298,6 +299,9 @@ namespace FluidFX
 			auto bVS = Compile(L"FluidSurface.hlsl", "VSBond", "vs_5_0", err);
 			if (bVS) {
 				device->CreateVertexShader(bVS->GetBufferPointer(), bVS->GetBufferSize(), nullptr, surface.vsBond.ReleaseAndGetAddressOf());
+			}
+			if (auto tVS = Compile(L"FluidSurface.hlsl", "VSTrail", "vs_5_0", err)) {
+				device->CreateVertexShader(tVS->GetBufferPointer(), tVS->GetBufferSize(), nullptr, surface.vsTrail.ReleaseAndGetAddressOf());
 			}
 			auto at = Compile(L"FluidSurface.hlsl", "CSAtrous", "cs_5_0", err);
 			auto tp = Compile(L"FluidSurface.hlsl", "CSTemporal", "cs_5_0", err);
@@ -983,6 +987,12 @@ namespace FluidFX
 				cb.filmSlack = s.filmDepthSlack;
 				cb.specularAA = s.specularAA ? 1.0f : 0.0f;
 				cb.ropeTubes = s.ropeTubes ? 1.0f : 0.0f;
+				if (s.trail.enabled && surface.vsTrail) {
+					cb.trail[0] = std::clamp(s.trail.time, 0.0f, 1.0f);
+					cb.trail[1] = std::max(s.trail.maxLength, 0.1f);
+					cb.trail[2] = std::clamp(s.trail.taper, 0.0f, 1.0f);
+					cb.trail[3] = std::max(s.trail.minSpeed, 1.0f);
+				}
 				cb.coatActive = (s.coat.enabled && coat.shadersOk && meshes.active && coat.uv) ? 1.0f : 0.0f;  // coating draws fluid on skin
 				cb.resScale[0] = curResX;
 				cb.resScale[1] = curResY;
@@ -1407,6 +1417,11 @@ namespace FluidFX
 		context->VSSetShader(sf.vsSurface.Get(), nullptr, 0);
 		context->PSSetShader(sf.psSurface.Get(), nullptr, 0);
 		context->Draw(a_count * 12, 0);
+		if (sf.vsTrail && a_settings.trail.enabled) {
+			// tails behind fast drops (same pixel shader and targets as the drops)
+			context->VSSetShader(sf.vsTrail.Get(), nullptr, 0);
+			context->Draw(a_count * 12, 0);  // 2 tapered pieces x 6 vertices per drop
+		}
 		if (sf.vsBond && !classic.active) {
 			// web strands and drip links
 			ID3D11ShaderResourceView* bondSlot[1] = { pbf.bondsSRV.Get() };
@@ -2022,7 +2037,7 @@ namespace FluidFX
 		          make(DXGI_FORMAT_R32_FLOAT, false, C.wetTex, nullptr, C.wetSRV, C.wetUAV);  // read-write in place: R32
 		if (!C.cb) {
 			D3D11_BUFFER_DESC bd{};
-			bd.ByteWidth = 112;
+			bd.ByteWidth = 128;
 			bd.Usage = D3D11_USAGE_DYNAMIC;
 			bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 			bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -2235,10 +2250,17 @@ namespace FluidFX
 			uint32_t bodyCount;
 			float    specStrength, blurRadius;
 			uint32_t blurAxis;
-			float    fullHeight, brightness, pad[2];
+			float    fullHeight, brightness, streakTime, streakMax;
 			float    camRight[4], camUp[4];
+			float    parallax[4];
 		} cb{};
-		static_assert(sizeof(CoatCBData) == 112);
+		static_assert(sizeof(CoatCBData) == 128);
+		cb.streakTime = std::clamp(a_settings.coat.streakTime, 0.0f, 0.5f);
+		cb.streakMax = std::max(a_settings.coat.streakMax, 0.1f);
+		cb.parallax[0] = std::max(a_settings.coat.heightScale, 0.0f);
+		cb.parallax[1] = static_cast<float>(std::clamp(a_settings.coat.parallaxSteps, 4, 32));
+		cb.parallax[2] = std::clamp(a_settings.coat.selfShadow, 0.0f, 1.0f);
+		cb.parallax[3] = a_settings.coat.parallax ? 1.0f : 0.0f;
 		const auto& c = a_settings.coat;
 		cb.atlasTiles = static_cast<float>(Coat::kTiles);
 		cb.tileRes = static_cast<float>(coat.tileRes);

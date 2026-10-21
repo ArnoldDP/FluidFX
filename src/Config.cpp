@@ -19,7 +19,10 @@ namespace FluidFX
 		flowDuration, useNumArgAsIntensity, skipInternalScenes)
 
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(CoatSettings,
-		enabled, resolution, spread, blur, fullHeight, opacity, bump, specular, brightness, wetTime, wetDarken, wetGloss, offset, depthSlack, fadeTime)
+		enabled, resolution, spread, blur, fullHeight, opacity, bump, specular, brightness, wetTime, wetDarken, wetGloss, offset, depthSlack, fadeTime, streakTime, streakMax, parallax, heightScale, parallaxSteps, selfShadow)
+
+	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(TrailSettings,
+		enabled, time, maxLength, taper, minSpeed)
 
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings,
 		enabled, capacity, reverseZ, collisionThickness, depthCollision, worldGravity, lightDir, ambient,
@@ -27,7 +30,7 @@ namespace FluidFX
 		pbfEnabled, pbfIterations, pbfKernelScale,
 		solver, substeps, classicIterations, capsuleScale, depthWorldOnly, actorMargin, meshAttachDistance, emitClearance, surfaceTracking, surfaceOffset,
 		renderRadiusScale, ropeTubes, smoothIterations, edgeDepth, strandRoundness, curvatureIterations, curvatureStrength, edgeSoftness, normalRadius, thicknessSmoothing, temporalBlend, stretchAmount, maxStretch,
-		motionStretch, filmSpread, flattenWorldFilm, flattenActorFilm, shapeSmoothing, depthStabilize, depthBias, filmDepthSlack, coat)
+		motionStretch, filmSpread, flattenWorldFilm, flattenActorFilm, shapeSmoothing, depthStabilize, depthBias, filmDepthSlack, coat, trail)
 
 	std::filesystem::path Config::Root()
 	{

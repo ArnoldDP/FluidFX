@@ -115,6 +115,15 @@ namespace FluidFX
 		bool  skipInternalScenes{ false };  // mirror OCum: no external shot during vaginal/anal/oral
 	};
 
+	struct TrailSettings
+	{
+		bool  enabled{ true };
+		float time{ 0.06f };      // seconds of path drawn behind a fast drop
+		float maxLength{ 6.0f };  // longest tail (units)
+		float taper{ 0.25f };     // tail end radius relative to the drop
+		float minSpeed{ 60.0f };  // trails start at this speed and reach full length at twice it
+	};
+
 	struct CoatSettings
 	{
 		bool  enabled{ true };
@@ -132,6 +141,12 @@ namespace FluidFX
 		float offset{ 0.05f };        // the layer sits this far above the skin (units)
 		float depthSlack{ 2.0f };     // occlusion slack against the scene (units)
 		float fadeTime{ 60.0f };      // seconds for the coating to fade to ~1/3 (absorbed / dried)
+		float streakTime{ 0.02f };    // a fast hit smears along its path: seconds of motion (0 = round stamps)
+		float streakMax{ 6.0f };      // longest impact streak (units)
+		bool  parallax{ true };       // the coating has real height: parallax, occlusion, self-shadow
+		float heightScale{ 3.0f };    // exaggerates the coating's height for parallax and relief
+		int   parallaxSteps{ 12 };
+		float selfShadow{ 0.6f };
 	};
 
 	struct Settings
@@ -175,7 +190,8 @@ namespace FluidFX
 		float filmSpread{ 2.0f };          // fluid on actors drawn as flat discs this much wider (0 = off)
 		bool  flattenWorldFilm{ false };   // also draw fluid on the world as flat discs (off = 3D puddles)
 		bool  flattenActorFilm{ true };    // draw fluid on characters as flat discs (off = 3D like the world)
-		CoatSettings coat;  // fluid on characters drawn as a layer on the skin (FluidCoat.hlsl)
+		CoatSettings coat;
+		TrailSettings trail;  // tails behind fast drops that aren't part of a strand  // fluid on characters drawn as a layer on the skin (FluidCoat.hlsl)
 		float shapeSmoothing{ 0.6f };      // weight of this frame's particle shape (lower = steadier)
 		int   depthStabilize{ 2 };         // px: nearest-depth filter over scene depth (fills dithered actors)
 		float depthBias{ 0.5f };           // slack when testing fluid against scene depth (units)

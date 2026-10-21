@@ -219,6 +219,7 @@ void PinToMesh(inout Particle p, uint t, float3 bc, float3 fromPos, float offset
 	float3 cp = a * bc.x + b * bc.y + c * bc.z;
 	float side = dot(fromPos - cp, ng);
 	float o = side >= 0 ? offset : -offset;
+	p.local1 = p.vel;  // impact velocity (the coating smears its stamp along it; local1 is unused on skin)
 	p.attachBones = t;
 	p.local0 = float3(bc.y, bc.z, o);
 	p.attachGen = MeshGeneration & 0xFFFFu;

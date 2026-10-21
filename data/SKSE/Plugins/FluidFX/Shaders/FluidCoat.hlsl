@@ -52,9 +52,11 @@ cbuffer CoatCB : register(b5)
 	uint   BlurAxis;      // 0 = horizontal, 1 = vertical
 	float  FullHeight;    // coverage height (units) that counts as a full layer
 	float  CoatBrightness;
-	float2 CoatPad;
+	float  StreakTime;    // a fast hit smears its stamp along its path: this many seconds of motion
+	float  StreakMax;     // longest streak (units)
 	float4 CamRight;      // camera basis (screen-space offsets for refraction / reflection)
 	float4 CamUp;
+	float4 Parallax;      // height scale, march steps, self-shadow strength, on
 };
 
 uint BodyOfTri(uint t)
@@ -80,9 +82,10 @@ float2 AtlasUV(uint body, float2 uv)
 struct DepOut
 {
 	float4 pos : SV_Position;
-	float2 d : TEXCOORD0;                         // offset from the centre, in footprint radii
+	float2 d : TEXCOORD0;                         // along / across the streak, in footprint radii
 	nointerpolation float4 colH : TEXCOORD1;      // colour, peak height
 	nointerpolation float4 mat : TEXCOORD2;       // milkiness, specular, gloss, refraction
+	nointerpolation float  len : TEXCOORD3;       // streak length in footprint radii (0 = round)
 };
 
 DepOut VSDeposit(uint vid : SV_VertexID)
@@ -122,16 +125,48 @@ DepOut VSDeposit(uint vid : SV_VertexID)
 	float peak = (4.18879f * r * r * r) / (6.28319f * sigma * sigma) * saturate(p.wet);
 	float halfUV = min(R * uvPerUnit, 0.08f);  // in tile uv; capped for degenerate triangles
 
+	// A fast hit smears along the skin in the direction it was travelling: the tangential part of
+	// the impact velocity, carried into uv through the triangle's own uv layout (least squares).
+	float2 dirUV = float2(1, 0);
+	float  lenR = 0.0f;  // streak length in footprint radii
+	{
+		float3 e1w = p1 - p0, e2w = p2 - p0;
+		float3 n = normalize(cross(e1w, e2w));
+		float3 vt = p.local1 - n * dot(p.local1, n);
+		float  speedT = length(vt);
+		float  len = min(speedT * StreakTime, StreakMax);
+		if (len > R * 0.25f) {
+			float g11 = dot(e1w, e1w), g12 = dot(e1w, e2w), g22 = dot(e2w, e2w);
+			float det = g11 * g22 - g12 * g12;
+			if (det > 1e-12f) {
+				float r1 = dot(e1w, vt), r2 = dot(e2w, vt);
+				float2 ab = float2(g22 * r1 - g12 * r2, g11 * r2 - g12 * r1) / det;
+				float2 du = ab.x * e1 + ab.y * e2;
+				if (dot(du, du) > 1e-16f) {
+					dirUV = normalize(du);
+					lenR = len / R;
+				}
+			}
+		}
+	}
+	float2 perpUV = float2(-dirUV.y, dirUV.x);
+
 	static const float2 corners[6] = { float2(-1, -1), float2(1, -1), float2(-1, 1), float2(-1, 1), float2(1, -1), float2(1, 1) };
 	float2 c = corners[vid % 6u];
 	float2 tile = float2(body % (uint)AtlasTiles, body / (uint)AtlasTiles);
-	float2 a = (tile + saturate(uv) + c * halfUV) / AtlasTiles;
+	// quad spans the streak (impact point to impact + len) plus one footprint radius all round
+	float  halfAlong = lenR * 0.5f + 1.0f;
+	float2 centreUV = saturate(uv) + dirUV * (lenR * 0.5f * halfUV);
+	float2 a = (tile + centreUV + (dirUV * c.x * halfAlong + perpUV * c.y) * halfUV) / AtlasTiles;
 	// clip to the body's own tile so a footprint near the uv edge can't paint a neighbour
 	a = clamp(a, tile / AtlasTiles, (tile + 1.0f) / AtlasTiles);
 	o.pos = float4(a.x * 2.0f - 1.0f, 1.0f - a.y * 2.0f, 0.5f, 1.0f);
-	o.d = c;  // footprint radius R = 2 sigma
+	o.d = float2(c.x * halfAlong, c.y);  // footprint radius R = 2 sigma
+	o.len = lenR;
+	// spread over a longer area, the same volume is thinner
+	peak *= 3.14159f / (3.14159f + 2.0f * lenR);
 	Profile pr = Profiles[p.profile];
-	o.colH = float4(pr.color * max(pr.brightness, 0.0f) * max(pr.actorBrightness, 0.0f), peak);
+	o.colH = float4(pr.color * max(pr.brightness, 0.0f) * max(pr.actorBrightness, 0.0f), peak);  // after the streak's thinning
 	o.mat = float4(saturate(pr.opacity * pr.surfaceMilkiness), pr.specular, pr.gloss / 512.0f, pr.refraction);
 	return o;
 }
@@ -144,10 +179,15 @@ struct DepPS
 
 DepPS PSDeposit(DepOut i)
 {
-	float d2 = dot(i.d, i.d);
+	// distance to the streak's centre line (a capsule; just a point when it has no length)
+	float  half = i.len * 0.5f;
+	float  along = clamp(i.d.x, -half, half);
+	float2 off = float2(i.d.x - along, i.d.y);
+	float  d2 = dot(off, off);
 	if (d2 > 1.0f)
 		discard;
-	float h = i.colH.w * exp(-2.0f * d2);  // gaussian: d in footprint radii, sigma = half of one
+	float s = i.len > 0.0f ? (along + half) / i.len : 0.5f;  // fluid piles up toward the far end
+	float h = i.colH.w * exp(-2.0f * d2) * lerp(0.6f, 1.4f, s);  // gaussian across: sigma = half a radius
 	DepPS o;
 	o.a = float4(i.colH.rgb * h, h);
 	o.b = i.mat * h;
@@ -288,10 +328,81 @@ struct CoatPS
 	float2 motion : SV_Target1;  // only bound before TAA
 };
 
+// Parallax occlusion: the coverage is a height field on the skin (exaggerated by Parallax.x). The view
+// ray is marched down through it in the body's texture space, so thick fluid rises off the skin, hides
+// what's behind it and shifts with the view; a short march toward the light gives it self-shadowing.
+// Texture-space directions come from screen derivatives of position and uv (no tangents needed).
+float2 ClampTile(float2 auv, float2 tileMin)
+{
+	float inset = 0.5f / (AtlasTiles * TileRes);
+	return clamp(auv, tileMin + inset, tileMin + 1.0f / AtlasTiles - inset);
+}
+
+float2 ParallaxUV(float3 rel, float3 N, float2 auv, out float shadow)
+{
+	shadow = 1.0f;
+	if (Parallax.w < 0.5f || Parallax.x <= 0.0f)
+		return auv;
+	float3 dpx = ddx(rel), dpy = ddy(rel);
+	float2 dux = ddx(auv), duy = ddy(auv);
+	float  det = dux.x * duy.y - dux.y * duy.x;
+	if (abs(det) < 1e-14f)
+		return auv;
+	float3 T = (dpx * duy.y - dpy * dux.y) / det;  // world per atlas u
+	float3 B = (dpy * dux.x - dpx * duy.x) / det;  // world per atlas v
+	float  tt = max(dot(T, T), 1e-12f), bb = max(dot(B, B), 1e-12f);
+	float2 tileMin = floor(auv * AtlasTiles) / AtlasTiles;
+	float  hs = Parallax.x;
+	float  hMax = FullHeight * hs * 1.5f;
+
+	float3 V = normalize(-rel);
+	float  vn = max(dot(V, N), 0.2f);
+	float3 vt = V - N * dot(V, N);
+	float2 vdir = float2(dot(vt, T) / tt, dot(vt, B) / bb) / vn;  // atlas uv per unit of height, toward the eye
+
+	// from the top of the layer down: at height y the ray is over auv + vdir * y
+	int    steps = clamp((int)Parallax.y, 4, 32);
+	float  prevY = hMax;
+	float  prevH = CoatA.SampleLevel(LinearClamp, ClampTile(auv + vdir * prevY, tileMin), 0).a * hs;
+	float2 hit = auv;
+	[loop] for (int k = 1; k <= steps; ++k) {
+		float  y = hMax * (1.0f - (float)k / steps);
+		float2 u = ClampTile(auv + vdir * y, tileMin);
+		float  H = CoatA.SampleLevel(LinearClamp, u, 0).a * hs;
+		if (H >= y) {
+			float a0 = prevY - prevH, a1 = y - H;  // above the surface before, below it now
+			float yy = lerp(prevY, y, saturate(a0 / max(a0 - a1, 1e-6f)));
+			hit = ClampTile(auv + vdir * yy, tileMin);
+			break;
+		}
+		prevY = y;
+		prevH = H;
+	}
+
+	// self-shadow: anything taller between this point and the light
+	float3 L = normalize(LightDir);
+	float  ln = dot(L, N);
+	if (Parallax.z > 0.0f && ln > 0.05f) {
+		float3 lt = L - N * ln;
+		float2 ldir = float2(dot(lt, T) / tt, dot(lt, B) / bb) / ln;
+		float  h0 = CoatA.SampleLevel(LinearClamp, hit, 0).a * hs;
+		float  occ = 0.0f;
+		[loop] for (int j = 1; j <= 6; ++j) {
+			float y = h0 + hMax * j / 6.0f;
+			float H = CoatA.SampleLevel(LinearClamp, ClampTile(hit + ldir * (y - h0), tileMin), 0).a * hs;
+			occ = max(occ, saturate((H - y) / max(hMax * 0.15f, 1e-4f)));
+		}
+		shadow = 1.0f - occ * saturate(Parallax.z);
+	}
+	return hit;
+}
+
 CoatPS PSCoat(CoatOut i)
 {
-	float4 A = CoatA.SampleLevel(LinearClamp, i.auv, 0);
-	float  wet = CoatWet.SampleLevel(LinearClamp, i.auv, 0);
+	float  shadow;
+	float2 auv = ParallaxUV(i.rel, normalize(i.n), i.auv, shadow);
+	float4 A = CoatA.SampleLevel(LinearClamp, auv, 0);
+	float  wet = CoatWet.SampleLevel(LinearClamp, auv, 0);
 	float  h = A.a;
 	if (h < 1e-4f && wet < 0.01f)
 		discard;
@@ -308,7 +419,7 @@ CoatPS PSCoat(CoatOut i)
 			discard;
 	}
 
-	float4 B = CoatB.SampleLevel(LinearClamp, i.auv, 0);
+	float4 B = CoatB.SampleLevel(LinearClamp, auv, 0);
 	float  invH = 1.0f / max(h, 1e-5f);
 	float3 albedo = pow(saturate(A.rgb * invH), 2.2f) * CoatBrightness;
 	float  milk = saturate(B.x * invH);
@@ -319,9 +430,9 @@ CoatPS PSCoat(CoatOut i)
 	// relief from the coverage: its gradient in the atlas, carried to the screen through uv
 	// derivatives, then applied as a surface gradient (no tangents needed)
 	float  texel = 1.0f / (AtlasTiles * TileRes);
-	float  hx = CoatA.SampleLevel(LinearClamp, i.auv + float2(texel, 0), 0).a - CoatA.SampleLevel(LinearClamp, i.auv - float2(texel, 0), 0).a;
-	float  hy = CoatA.SampleLevel(LinearClamp, i.auv + float2(0, texel), 0).a - CoatA.SampleLevel(LinearClamp, i.auv - float2(0, texel), 0).a;
-	float2 gUV = float2(hx, hy) / (2.0f * texel);
+	float  hx = CoatA.SampleLevel(LinearClamp, auv + float2(texel, 0), 0).a - CoatA.SampleLevel(LinearClamp, auv - float2(texel, 0), 0).a;
+	float  hy = CoatA.SampleLevel(LinearClamp, auv + float2(0, texel), 0).a - CoatA.SampleLevel(LinearClamp, auv - float2(0, texel), 0).a;
+	float2 gUV = float2(hx, hy) / (2.0f * texel) * max(Parallax.w > 0.5f ? Parallax.x : 1.0f, 1.0f);  // relief matches the height used
 	float2 duvx = ddx(i.auv), duvy = ddy(i.auv);
 	float  dhx = dot(gUV, duvx), dhy = dot(gUV, duvy);
 	float3 N = normalize(i.n);
@@ -350,7 +461,7 @@ CoatPS PSCoat(CoatOut i)
 	// 1. wet skin: darker, with a sharp water highlight and a faint reflection
 	float3 col = S * lerp(1.0f, 1.0f - saturate(WetDarken), wet);
 	float  wetRough = lerp(0.35f, 0.05f, saturate(WetGloss));
-	col += GGXSpec(N, V, L, wetRough, 0.02f) * light * SpecStrength * wet;
+	col += GGXSpec(N, V, L, wetRough, 0.02f) * light * SpecStrength * wet * shadow;
 	col = lerp(col, env, fres * wet * 0.5f);
 
 	// 2. the fluid layer: milky medium over the (refracted) wet skin
@@ -358,11 +469,11 @@ CoatPS PSCoat(CoatOut i)
 	float  tau = exp(-FluidOpacity * h / max(FullHeight, 1e-4f) * lerp(0.4f, 2.0f, milk));
 	float2 nS = float2(dot(N, CamRight.xyz), -dot(N, CamUp.xyz));
 	float3 under = Background(uv + nS * refraction * 0.015f * layer) * lerp(1.0f, 1.0f - saturate(WetDarken), wet);
-	float  diffuse = light * (0.35f + 0.65f * saturate(dot(N, L) * 0.5f + 0.5f));
+	float  diffuse = light * (0.35f + 0.65f * saturate(dot(N, L) * 0.5f + 0.5f) * shadow);
 	float3 body = albedo * diffuse * lerp(0.3f, 1.0f, milk);
 	float3 fluid = lerp(body, under * lerp(float3(1, 1, 1), albedo, 0.5f), tau);
 	float  fluidRough = lerp(0.3f, 0.03f, saturate(gloss * 2.0f));
-	fluid += GGXSpec(N, V, L, fluidRough, 0.03f) * light * spec * SpecStrength * 2.0f;
+	fluid += GGXSpec(N, V, L, fluidRough, 0.03f) * light * spec * SpecStrength * 2.0f * shadow;
 	fluid = lerp(fluid, env, fres * 0.6f);
 	col = lerp(col, fluid, smoothstep(0.0f, 0.15f, layer));
 

@@ -93,6 +93,15 @@ namespace FluidFX::Menu
 				g_dirtySettings |= Slider("Max stretch", &s.maxStretch, 1.0f, 8.0f, "Longest to shortest axis cap.");
 				g_dirtySettings |= Slider("Motion stretch", &s.motionStretch, 0.0f, 3.0f, "Loose airborne drops stretched along their path.");
 				g_dirtySettings |= Slider("Film spread", &s.filmSpread, 0.0f, 4.0f, "Fluid on actors drawn as flat discs this much wider, so a sparse coating joins into one layer.");
+				ImGui::SeparatorText("Trails");
+				g_dirtySettings |= ImGui::Checkbox("Trails behind fast drops", &s.trail.enabled);
+				Tooltip("Fast drops that aren't part of a strand leave a tapering tail along the curved path they just flew.");
+				if (s.trail.enabled) {
+					g_dirtySettings |= Slider("Trail time", &s.trail.time, 0.01f, 0.3f, "How much of the drop's recent path the tail covers.", "%.2f s");
+					g_dirtySettings |= Slider("Trail max length", &s.trail.maxLength, 0.5f, 20.0f, "Longest a tail can get (game units).", "%.1f");
+					g_dirtySettings |= Slider("Trail taper", &s.trail.taper, 0.0f, 1.0f, "Radius at the end of the tail, relative to the drop. 0 = a point.");
+					g_dirtySettings |= Slider("Trail min speed", &s.trail.minSpeed, 5.0f, 400.0f, "Tails start at this speed and reach full length at twice it.", "%.0f");
+				}
 				ImGui::SeparatorText("Coating on characters");
 				g_dirtySettings |= ImGui::Checkbox("Draw fluid on skin as a coating", &s.coat.enabled);
 				Tooltip("Fluid that has landed on a character is painted onto the skin itself (in the body's texture space) instead of drawn as particles: it follows the body exactly, with a wet sheen where fluid has been. Strands, drips and fluid in the air are still particles.");
@@ -111,6 +120,16 @@ namespace FluidFX::Menu
 					g_dirtySettings |= Slider("Coating relief", &s.coat.bump, 0.0f, 4.0f, "Bumps and edges from the fluid's thickness.");
 					g_dirtySettings |= Slider("Coating highlights", &s.coat.specular, 0.0f, 3.0f, "Strength of the wet highlights.");
 					g_dirtySettings |= Slider("Coating brightness", &s.coat.brightness, 0.25f, 4.0f, "Brightness of the fluid layer (on top of each profile's own brightness).");
+					g_dirtySettings |= Slider("Impact streaks", &s.coat.streakTime, 0.0f, 0.1f, "Fast hits smear along the skin in the direction they were travelling: how many seconds of motion the streak covers. 0 = round stamps.", "%.3f s");
+					g_dirtySettings |= Slider("Longest streak", &s.coat.streakMax, 0.5f, 20.0f, "Cap on how long an impact streak can be (game units).", "%.1f");
+					g_dirtySettings |= ImGui::Checkbox("Coating depth (parallax)", &s.coat.parallax);
+					Tooltip("The coating is treated as a real height field: thick fluid rises off the skin, hides what's behind it as the view changes, and shadows itself.");
+					if (s.coat.parallax) {
+						g_dirtySettings |= Slider("Height exaggeration", &s.coat.heightScale, 0.5f, 10.0f, "How much the coating's real thickness is exaggerated for depth and relief.");
+						g_dirtySettings |= ImGui::SliderInt("Depth steps", &s.coat.parallaxSteps, 4, 32);
+						Tooltip("Samples along the view ray. More = cleaner edges on thick blobs, slower.");
+						g_dirtySettings |= Slider("Self-shadowing", &s.coat.selfShadow, 0.0f, 1.0f, "How dark thick fluid makes the skin and fluid behind it, away from the light.");
+					}
 					g_dirtySettings |= Slider("Coating fade time", &s.coat.fadeTime, 2.0f, 600.0f, "How long fluid on skin lasts before it has mostly soaked in / dried (seconds to fade to about a third).", "%.0f s");
 					g_dirtySettings |= Slider("Wet trace time", &s.coat.wetTime, 1.0f, 120.0f, "How long skin stays wet where fluid has been.", "%.0f s");
 					g_dirtySettings |= Slider("Wet darkening", &s.coat.wetDarken, 0.0f, 0.8f, "How much wet skin darkens.");
