@@ -873,6 +873,7 @@ namespace FluidFX
 				g.dripLoad = std::clamp(p.dripLoad, 0.0f, 1.0f);
 				g.brightness = std::max(p.brightness, 0.0f);
 				g.discSize = std::max(p.discSize, 0.05f);
+				g.streamProtect = std::max(p.stream.protectTime, 0.0f);
 				gpuProfiles.push_back(g);
 			}
 		}

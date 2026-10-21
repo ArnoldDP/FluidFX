@@ -723,6 +723,15 @@ void CSDelta(uint3 id : SV_DispatchThreadID)
 			}
 		})
 	dp *= InvRestDensity * linkedEase;
+	// Stream protection: a fresh shot doesn't get pushed apart by the density solve, which (with the
+	// particles packed closer than the solver's rest spacing) burst it sideways into a fat spray at the
+	// source. Cohesion, viscosity and strand links still hold it together; the push-apart fades back in
+	// over the second half of the protection time so nothing pops.
+	if (xi.w == PRED_FREE && (self.flags & FLAG_STUCK) == 0) {
+		float protect = Profiles[self.profile].streamProtect;
+		if (protect > 0.0f)
+			dp *= saturate((self.age - protect * 0.5f) / (protect * 0.5f));
+	}
 	if (xi.w == PRED_FILM) {
 		// Landed fluid: spreads along its surface (as freely as the profile allows, less when thick)
 		// and can only be pushed away from the surface, never into it, so it piles up.

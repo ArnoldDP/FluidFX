@@ -2,16 +2,40 @@
 
 namespace FluidFX
 {
-	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Profile,
-		name, color, opacity, refraction, specular, gloss,
-		particleSize, particleCount, sprayDensity, sprayTightness, stringiness, stringLength, speed,
-		gravity, drag, viscosity, adhesion, absorbRate, airLifetime, smoothing, thicknessScale, cohesion,
-		shading, toonBands, outline, highlightSize, rim,
-		strands, ribbonWidth, membrane, ribbonThickness, twist, fan, headSize, tailDribble, fanDelay, fanTime, airMilkiness, airThickness,
-		surfaceMilkiness, spreadiness, leveling, buildup,
-		webStrength, webMaxLength, webPlasticity, webThickness, webSag, dripRate, beadSize,
-		actorBrightness, dripStretch, dripLife, beadWeight,
-		stringStiffness, surfaceTension, stiffness, filmStability, flingSensitivity, transferRate, dripLoad, brightness, discSize)
+	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(StreamSettings,
+		matchedSpacing, spacing, protectTime)
+
+	// Profile has more fields than nlohmann's macros take (64), so its JSON is written by hand from
+	// this list. Same keys as before; a key missing from a file keeps its default.
+#define FLUIDFX_PROFILE_FIELDS(X) \
+	X(name) X(color) X(opacity) X(refraction) X(specular) X(gloss) X(particleSize) X(particleCount) \
+	X(sprayDensity) X(sprayTightness) X(stringiness) X(stringLength) X(speed) X(gravity) X(drag) X(viscosity) \
+	X(adhesion) X(absorbRate) X(airLifetime) X(smoothing) X(thicknessScale) X(cohesion) X(shading) X(toonBands) \
+	X(outline) X(highlightSize) X(rim) X(strands) X(ribbonWidth) X(membrane) X(ribbonThickness) X(twist) \
+	X(fan) X(headSize) X(tailDribble) X(fanDelay) X(fanTime) X(airMilkiness) X(airThickness) X(surfaceMilkiness) \
+	X(spreadiness) X(leveling) X(buildup) X(webStrength) X(webMaxLength) X(webPlasticity) X(webThickness) X(webSag) \
+	X(dripRate) X(beadSize) X(actorBrightness) X(dripStretch) X(dripLife) X(beadWeight) X(stringStiffness) X(surfaceTension) \
+	X(stiffness) X(filmStability) X(flingSensitivity) X(transferRate) X(dripLoad) X(brightness) X(discSize) X(stream)
+
+	void to_json(json& a_j, const Profile& a_p)
+	{
+#define FLUIDFX_TO(f) a_j[#f] = a_p.f;
+		FLUIDFX_PROFILE_FIELDS(FLUIDFX_TO)
+#undef FLUIDFX_TO
+	}
+
+	void from_json(const json& a_j, Profile& a_p)
+	{
+		const Profile def{};
+#define FLUIDFX_FROM(f) \
+		if (auto it = a_j.find(#f); it != a_j.end()) \
+			it->get_to(a_p.f); \
+		else \
+			a_p.f = def.f;
+		FLUIDFX_PROFILE_FIELDS(FLUIDFX_FROM)
+#undef FLUIDFX_FROM
+	}
+#undef FLUIDFX_PROFILE_FIELDS
 
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Binding,
 		eventName, enabled, profile, nodes, localDir, localOffset, pattern,

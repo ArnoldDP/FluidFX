@@ -104,9 +104,11 @@ namespace FluidFX
 		}
 
 		std::vector<Profile> profiles;
+		float                kernelScale = 4.0f;
 		{
 			std::scoped_lock cl(cfg->lock);
 			profiles = cfg->profiles;
+			kernelScale = cfg->settings.pbfKernelScale;
 		}
 		if (profiles.empty()) {
 			emitters.clear();
@@ -207,7 +209,21 @@ namespace FluidFX
 
 			const int strands = std::clamp(pr.strands, 1, Emitter::kMaxStrands);
 			// rows per second: one particle per strand each row, same total density as before
-			em.accumulator += pr.sprayDensity * inten * densityMul * a_dt / strands;
+			float rowRate = pr.sprayDensity * inten * densityMul / strands;
+			if (pr.stream.matchedSpacing) {
+				// Matched spacing: one row per rest spacing of travel, so a shot leaves already at the
+				// spacing the solver wants instead of packed tight and bursting apart. The solver's rest
+				// spacing is half its neighbour radius, which comes from the largest particle in use.
+				float maxSize = 0.1f;
+				for (auto& q : profiles) {
+					maxSize = std::max(maxSize, q.particleSize);
+				}
+				const float rest = maxSize * std::clamp(kernelScale, 2.0f, 8.0f) * 0.5f;
+				const float spacing = std::max(rest * std::max(pr.stream.spacing, 0.05f), 0.01f);
+				const float travel = std::max(pr.speed * (0.55f + 0.45f * std::min(inten, 1.5f)) * speedMul, 1.0f);
+				rowRate = inten > 0.0f ? travel / spacing * densityMul : 0.0f;
+			}
+			em.accumulator += rowRate * a_dt;
 			int rows = std::min(static_cast<int>(em.accumulator), em.budget / strands);
 			rows = std::min(rows, 4096 / strands);
 			em.accumulator -= static_cast<float>(rows);

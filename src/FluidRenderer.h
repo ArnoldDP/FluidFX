@@ -106,8 +106,10 @@ namespace FluidFX
 		float transferRate;
 		float dripLoad;
 		float discSize;
+		float streamProtect;  // seconds new airborne fluid skips the density push-apart
+		float pad9[3];
 	};
-	static_assert(sizeof(GPUProfile) == 224);
+	static_assert(sizeof(GPUProfile) == 240);
 	static_assert(sizeof(GPUProfile) % 16 == 0);
 
 	struct Settings;

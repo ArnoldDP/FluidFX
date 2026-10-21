@@ -285,6 +285,11 @@ namespace FluidFX::Menu
 				c |= Slider("Fan time", &p.fanTime, 0.05f, 1.0f, "Seconds the fan-out takes to reach full width.", "%.2f s");
 			}
 			c |= Slider("Head glob", &p.headSize, 0.0f, 1.0f, "Dense, heavy glob leading each spurt.");
+			c |= ImGui::Checkbox("Matched spacing", &p.stream.matchedSpacing);
+			Tooltip("Emit the shot at the solver's own rest spacing, so it doesn't burst apart sideways the moment it leaves. Spray density is then set by the shot's speed instead.");
+			if (p.stream.matchedSpacing)
+				c |= Slider("Spacing", &p.stream.spacing, 0.4f, 2.0f, "Multiplier on the matched spacing. Lower = more particles, a denser and slightly fatter shot; higher = a finer line that breaks into drops sooner.");
+			c |= Slider("Stream protection", &p.stream.protectTime, 0.0f, 1.0f, "Seconds a fresh shot ignores the solver's push-apart (it still holds together), so it stays a tight line. 0 = off.", "%.2f s");
 			c |= Slider("Tail dribble", &p.tailDribble, 0.0f, 1.0f, "Slow tail at the end of each spurt that stretches back and snaps.");
 
 			ImGui::SeparatorText("Webs and drips");

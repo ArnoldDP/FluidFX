@@ -163,6 +163,8 @@ struct Profile
 	float  transferRate;    // how readily fluid moves to another body on contact
 	float  dripLoad;        // classic: how much fluid must collect before it drips off
 	float  discSize;        // size multiplier for the flat discs on surfaces
+	float  streamProtect;   // seconds new airborne fluid skips the density push-apart
+	float3 profilePad9;
 };
 
 #define FLAG_BEAD 16u  // a drip's bead: heavier, hangs from the fluid it left

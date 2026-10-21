@@ -5,6 +5,14 @@
 
 namespace FluidFX
 {
+	// How a shot leaves the source (per profile).
+	struct StreamSettings
+	{
+		bool  matchedSpacing{ true };  // emit particles at the solver's own rest spacing (no burst apart at birth)
+		float spacing{ 1.0f };         // matched spacing multiplier (lower = denser, slightly fatter shot)
+		float protectTime{ 0.25f };    // seconds new airborne fluid ignores the solver's push-apart (0 = off)
+	};
+
 	struct Profile
 	{
 		std::string name{ "New Fluid" };
@@ -79,6 +87,7 @@ namespace FluidFX
 		float fanTime{ 0.25f };        // seconds the fan-out takes to reach full ribbon width
 		float headSize{ 0.5f };        // dense, heavy glob at the front of each spurt
 		float tailDribble{ 0.4f };     // slow tail at the end of each spurt that stretches and snaps
+		StreamSettings stream;         // spacing at the source and protection from the solver's push-apart
 
 		// shading (liquid surface mode)
 		int   shading{ 0 };            // 0 = realistic, 1 = cartoon
