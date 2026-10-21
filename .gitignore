@@ -1,0 +1,10 @@
+build/
+build-*/
+.vs/
+out/
+build.log
+*.dll
+*.pdb
+
+# Blender texture work (not part of the plugin)
+genital_textures/
