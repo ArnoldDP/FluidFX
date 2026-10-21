@@ -131,6 +131,7 @@ namespace FluidFX
 		float wetGloss{ 0.85f };      // smoothness of the wet highlight
 		float offset{ 0.05f };        // the layer sits this far above the skin (units)
 		float depthSlack{ 2.0f };     // occlusion slack against the scene (units)
+		float fadeTime{ 60.0f };      // seconds for the coating to fade to ~1/3 (absorbed / dried)
 	};
 
 	struct Settings

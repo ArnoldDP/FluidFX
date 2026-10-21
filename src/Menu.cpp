@@ -122,6 +122,7 @@ namespace FluidFX::Menu
 					g_dirtySettings |= Slider("Coating relief", &s.coat.bump, 0.0f, 4.0f, "Bumps and edges from the fluid's thickness.");
 					g_dirtySettings |= Slider("Coating highlights", &s.coat.specular, 0.0f, 3.0f, "Strength of the wet highlights.");
 					g_dirtySettings |= Slider("Coating brightness", &s.coat.brightness, 0.25f, 4.0f, "Brightness of the fluid layer (on top of each profile's own brightness).");
+					g_dirtySettings |= Slider("Coating fade time", &s.coat.fadeTime, 2.0f, 600.0f, "How long fluid on skin lasts before it has mostly soaked in / dried (seconds to fade to about a third).", "%.0f s");
 					g_dirtySettings |= Slider("Wet trace time", &s.coat.wetTime, 1.0f, 120.0f, "How long skin stays wet where fluid has been.", "%.0f s");
 					g_dirtySettings |= Slider("Wet darkening", &s.coat.wetDarken, 0.0f, 0.8f, "How much wet skin darkens.");
 					g_dirtySettings |= Slider("Wet gloss", &s.coat.wetGloss, 0.0f, 1.0f, "How sharp and glossy the wet highlight is.");

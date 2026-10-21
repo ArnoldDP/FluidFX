@@ -1,7 +1,9 @@
 // FluidFX coating: fluid on characters drawn as a layer on the skin itself instead of as particles.
 //
-// Landed fluid that is pinned to a body triangle (FLAG_MESH) is splatted every frame into that body's
-// tile of a coverage atlas laid out in the body's own texture coordinates, so it follows every pose,
+// Fluid doesn't stay on anything as particles: a particle that hits something is gone the same frame
+// (CSKillStuck). If it hit a body triangle (FLAG_MESH), its volume is first added once into that body's
+// tile of a persistent coverage atlas laid out in the body's own texture coordinates, which fades over
+// time. The coating therefore follows every pose,
 // morph and jiggle exactly and is filtered like a texture (no flat discs, no depth fighting with the
 // skin, nothing to shimmer). A slow-fading wet trace is kept where fluid has been. The skinned body
 // meshes are then drawn again with a coating material, before anti-aliasing and with motion vectors:
@@ -9,8 +11,10 @@
 // Shaders' wetness takes inside the game's own lighting shader), thicker coverage as the milky fluid,
 // with bumps and edges from the coverage itself.
 //
-//   VSDeposit/PSDeposit  particle footprints into the atlas (ADD, two targets)
-//   CSBlur               separable blur inside each tile
+//   VSFade/PSFade        the whole atlas fades (blend factor), absorbing old fluid
+//   VSDeposit/PSDeposit  footprints of particles that hit skin this frame (ADD, two targets)
+//   CSKillStuck          every particle that hit anything this frame is removed
+//   CSBlur               separable blur inside each tile, into a display copy
 //   CSWet                wet trace: max(decayed trace, current coverage)
 //   CSNormals            smooth vertex normals from the skinned positions
 //   VSCoat/PSCoat        the coating pass over the skinned body triangles
@@ -374,4 +378,40 @@ CoatPS PSCoat(CoatOut i)
 	float4 prev = mul(PrevUnjittered, float4(i.prevRel, 1.0f));
 	o.motion = float2(-0.5f, 0.5f) * (cur.xy / max(cur.w, 1e-4f) - prev.xy / max(prev.w, 1e-4f));
 	return o;
+}
+
+// ---------------------------------------------------------------- fade / remove
+
+struct FadeOut { float4 pos : SV_Position; };
+
+FadeOut VSFade(uint vid : SV_VertexID)
+{
+	FadeOut o;
+	float2 uv = float2((vid << 1) & 2, vid & 2);
+	o.pos = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+	return o;
+}
+
+// Output is ignored: the blend state keeps dest * blend factor (the fade for this frame).
+struct FadePS { float4 a : SV_Target0; float4 b : SV_Target1; };
+FadePS PSFade(FadeOut i)
+{
+	FadePS o;
+	o.a = 0;
+	o.b = 0;
+	return o;
+}
+
+// Particles never stay on anything: whatever stuck this frame (and was deposited above, if it was on
+// skin) is removed.
+RWStructuredBuffer<Particle> KillParticles : register(u0);
+
+[numthreads(256, 1, 1)]
+void CSKillStuck(uint3 id : SV_DispatchThreadID)
+{
+	if (id.x >= Capacity)
+		return;
+	uint f = KillParticles[id.x].flags;
+	if ((f & FLAG_ALIVE) && (f & FLAG_STUCK))
+		KillParticles[id.x].flags = 0;
 }

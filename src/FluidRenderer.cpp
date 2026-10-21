@@ -342,7 +342,13 @@ namespace FluidFX
 				auto cb = Compile(L"FluidCoat.hlsl", "CSBlur", "cs_5_0", err);
 				auto cw = Compile(L"FluidCoat.hlsl", "CSWet", "cs_5_0", err);
 				auto cn = Compile(L"FluidCoat.hlsl", "CSNormals", "cs_5_0", err);
-				coat.shadersOk = dv && dp && cv && cp && cb && cw && cn &&
+				auto fv = Compile(L"FluidCoat.hlsl", "VSFade", "vs_5_0", err);
+				auto fp = Compile(L"FluidCoat.hlsl", "PSFade", "ps_5_0", err);
+				auto ck = Compile(L"FluidCoat.hlsl", "CSKillStuck", "cs_5_0", err);
+				coat.shadersOk = dv && dp && cv && cp && cb && cw && cn && fv && fp && ck &&
+					SUCCEEDED(device->CreateVertexShader(fv->GetBufferPointer(), fv->GetBufferSize(), nullptr, coat.vsFade.ReleaseAndGetAddressOf())) &&
+					SUCCEEDED(device->CreatePixelShader(fp->GetBufferPointer(), fp->GetBufferSize(), nullptr, coat.psFade.ReleaseAndGetAddressOf())) &&
+					SUCCEEDED(device->CreateComputeShader(ck->GetBufferPointer(), ck->GetBufferSize(), nullptr, coat.csKill.ReleaseAndGetAddressOf())) &&
 					SUCCEEDED(device->CreateVertexShader(dv->GetBufferPointer(), dv->GetBufferSize(), nullptr, coat.vsDeposit.ReleaseAndGetAddressOf())) &&
 					SUCCEEDED(device->CreatePixelShader(dp->GetBufferPointer(), dp->GetBufferSize(), nullptr, coat.psDeposit.ReleaseAndGetAddressOf())) &&
 					SUCCEEDED(device->CreateVertexShader(cv->GetBufferPointer(), cv->GetBufferSize(), nullptr, coat.vsCoat.ReleaseAndGetAddressOf())) &&
@@ -585,6 +591,15 @@ namespace FluidFX
 		}
 		std::scoped_lock l(spawnLock);
 		chunks.push_back({ a_spawns.front().slot, static_cast<uint32_t>(a_spawns.size()), simTime + a_maxLife });
+		{
+			float fade = 60.0f;
+			{
+				auto cfg = Config::Get();
+				std::scoped_lock cl(cfg->lock);
+				fade = cfg->settings.coat.fadeTime;
+			}
+			coatUntil = std::max(coatUntil, simTime + a_maxLife + std::max(fade, 0.5f) * 4.0f);  // ~2% left by then
+		}
 		pendingSpawns.insert(pendingSpawns.end(), a_spawns.begin(), a_spawns.end());
 	}
 
@@ -722,7 +737,8 @@ namespace FluidFX
 				rangeCount = capacity;
 			}
 		}
-		if (rangeCount == 0 && !clearRequested) {
+		const bool coatLive = simTime < coatUntil;
+		if (rangeCount == 0 && !clearRequested && !coatLive) {
 			return;
 		}
 
@@ -1039,6 +1055,8 @@ namespace FluidFX
 		context->CSSetUnorderedAccessViews(0, 7, uavs, nullptr);
 
 		if (clearRequested.exchange(false)) {
+			coat.clearWet = true;  // the coating is cleared with everything else
+			coatUntil = -1.0f;
 			classic.needsClear = true;
 			context->CSSetShader(csClear.Get(), nullptr, 0);
 			context->Dispatch((capacity + 255) / 256, 1, 1);
@@ -1132,7 +1150,11 @@ namespace FluidFX
 		ID3D11ShaderResourceView* nullSRV[10] = {};
 		context->CSSetShaderResources(0, 10, nullSRV);
 
-		if (rangeCount > 0) {
+		if (firstCall) {
+			UpdateCoat(s, dt);  // fluid that hit skin goes into the coating; nothing stays stuck as particles
+		}
+
+		if (rangeCount > 0 || coatLive) {
 			context->CopyResource(sceneCopy.Get(), hdrTex);
 			if (s.renderMode == 1) {
 				auto mvCoat = beforeTAA ? reinterpret_cast<ID3D11RenderTargetView*>(renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kMOTION_VECTOR].RTV) : nullptr;
@@ -2018,10 +2040,11 @@ namespace FluidFX
 		if (C.aTex && C.tileRes == a_tileRes) {
 			return true;
 		}
-		C.aTex.Reset(), C.bTex.Reset(), C.aTmp.Reset(), C.bTmp.Reset(), C.wetTex.Reset();
+		C.aTex.Reset(), C.bTex.Reset(), C.aTmp.Reset(), C.bTmp.Reset(), C.aOut.Reset(), C.bOut.Reset(), C.wetTex.Reset();
 		C.aRTV.Reset(), C.bRTV.Reset();
-		C.aSRV.Reset(), C.bSRV.Reset(), C.aTmpSRV.Reset(), C.bTmpSRV.Reset(), C.wetSRV.Reset();
-		C.aUAV.Reset(), C.bUAV.Reset(), C.aTmpUAV.Reset(), C.bTmpUAV.Reset(), C.wetUAV.Reset();
+		C.aSRV.Reset(), C.bSRV.Reset(), C.aTmpSRV.Reset(), C.bTmpSRV.Reset(), C.aOutSRV.Reset(), C.bOutSRV.Reset(), C.wetSRV.Reset();
+		C.aUAV.Reset(), C.bUAV.Reset(), C.aTmpUAV.Reset(), C.bTmpUAV.Reset(), C.aOutUAV.Reset(), C.bOutUAV.Reset(), C.wetUAV.Reset();
+		C.drawA = C.drawB = nullptr;
 		C.tileRes = 0;
 		const UINT size = a_tileRes * Coat::kTiles;
 		auto make = [&](DXGI_FORMAT a_fmt, bool a_rt, ComPtr<ID3D11Texture2D>& t, ComPtr<ID3D11RenderTargetView>* rtv,
@@ -2041,6 +2064,8 @@ namespace FluidFX
 		          make(DXGI_FORMAT_R16G16B16A16_FLOAT, true, C.bTex, &C.bRTV, C.bSRV, C.bUAV) &&
 		          make(DXGI_FORMAT_R16G16B16A16_FLOAT, false, C.aTmp, nullptr, C.aTmpSRV, C.aTmpUAV) &&
 		          make(DXGI_FORMAT_R16G16B16A16_FLOAT, false, C.bTmp, nullptr, C.bTmpSRV, C.bTmpUAV) &&
+		          make(DXGI_FORMAT_R16G16B16A16_FLOAT, false, C.aOut, nullptr, C.aOutSRV, C.aOutUAV) &&
+		          make(DXGI_FORMAT_R16G16B16A16_FLOAT, false, C.bOut, nullptr, C.bOutSRV, C.bOutUAV) &&
 		          make(DXGI_FORMAT_R32_FLOAT, false, C.wetTex, nullptr, C.wetSRV, C.wetUAV);  // read-write in place: R32
 		if (!C.cb) {
 			D3D11_BUFFER_DESC bd{};
@@ -2073,6 +2098,13 @@ namespace FluidFX
 			mv.RenderTarget[1].BlendEnable = FALSE;
 			mv.RenderTarget[1].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN;
 			ok = ok && SUCCEEDED(device->CreateBlendState(&mv, &C.coatBlendMV));
+			D3D11_BLEND_DESC fade{};  // dest * blend factor: the whole atlas fades
+			fade.RenderTarget[0].BlendEnable = TRUE;
+			fade.RenderTarget[0].SrcBlend = fade.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+			fade.RenderTarget[0].DestBlend = fade.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_BLEND_FACTOR;
+			fade.RenderTarget[0].BlendOp = fade.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+			fade.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+			ok = ok && SUCCEEDED(device->CreateBlendState(&fade, &C.fadeBlend));
 		}
 		if (!ok) {
 			logger::error("coating atlas ({0}x{0}) failed to create", size);
@@ -2081,50 +2113,167 @@ namespace FluidFX
 		}
 		C.tileRes = a_tileRes;
 		C.clearWet = true;
+		{
+			const float zero[4] = {};
+			context->ClearRenderTargetView(C.aRTV.Get(), zero);
+			context->ClearRenderTargetView(C.bRTV.Get(), zero);
+		}
 		logger::info("coating atlas {0}x{0} ({1} px per body)", size, a_tileRes);
 		return true;
 	}
 
-	bool FluidRenderer::RenderCoat(ID3D11RenderTargetView* a_target, ID3D11RenderTargetView* a_motionVectors, const Settings& a_settings,
-		ID3D11ShaderResourceView* a_sceneDepth, float a_resX, float a_resY)
+	void FluidRenderer::UpdateCoat(const Settings& a_settings, float a_dt)
 	{
 		auto& C = coat;
 		auto& M = meshes;
-		C.active = false;
+		C.updated = false;
+		const float bf[4] = {};
+		ID3D11UnorderedAccessView* nullUAV[1] = {};
+		ID3D11ShaderResourceView*  nullSRV[16] = {};
+
 		const UINT bodyCount = static_cast<UINT>(std::min<size_t>(BodyMesh::Bodies().size(), Coat::kTiles * Coat::kTiles));
-		if (!a_settings.coat.enabled || !C.shadersOk || !M.active || !C.uv || !C.bodies || !C.prev || bodyCount == 0 || M.triCount == 0) {
-			return false;
-		}
-		const UINT tileRes = static_cast<UINT>(std::clamp(a_settings.coat.resolution, 128, 1024));
-		if (!EnsureCoat(tileRes)) {
-			return false;
-		}
-		const UINT size = tileRes * Coat::kTiles;
+		const bool coatOn = a_settings.coat.enabled && C.shadersOk && M.active && C.uv && C.bodies && C.prev && bodyCount > 0 && M.triCount > 0 &&
+		                    EnsureCoat(static_cast<UINT>(std::clamp(a_settings.coat.resolution, 128, 1024)));
+		if (coatOn) {
+			const UINT tileRes = C.tileRes;
+			const UINT size = tileRes * Coat::kTiles;
 
-		// normals buffer follows the vertex count
-		if (C.normalsCapacity < M.vertCapacity || !C.normals) {
-			C.normals.Reset(), C.normalsSRV.Reset(), C.normalsUAV.Reset();
-			D3D11_BUFFER_DESC bd{};
-			bd.ByteWidth = 16 * M.vertCapacity;
-			bd.StructureByteStride = 16;
-			bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-			bd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-			D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
-			sv.Format = DXGI_FORMAT_UNKNOWN;
-			sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-			sv.Buffer.NumElements = M.vertCapacity;
-			D3D11_UNORDERED_ACCESS_VIEW_DESC uv{};
-			uv.Format = DXGI_FORMAT_UNKNOWN;
-			uv.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-			uv.Buffer.NumElements = M.vertCapacity;
-			if (FAILED(device->CreateBuffer(&bd, nullptr, &C.normals)) || FAILED(device->CreateShaderResourceView(C.normals.Get(), &sv, &C.normalsSRV)) ||
-				FAILED(device->CreateUnorderedAccessView(C.normals.Get(), &uv, &C.normalsUAV))) {
-				C.normals.Reset();
-				return false;
+			// normals buffer follows the vertex count
+			if (C.normalsCapacity < M.vertCapacity || !C.normals) {
+				C.normals.Reset(), C.normalsSRV.Reset(), C.normalsUAV.Reset();
+				D3D11_BUFFER_DESC bd{};
+				bd.ByteWidth = 16 * M.vertCapacity;
+				bd.StructureByteStride = 16;
+				bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+				bd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+				D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+				sv.Format = DXGI_FORMAT_UNKNOWN;
+				sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+				sv.Buffer.NumElements = M.vertCapacity;
+				D3D11_UNORDERED_ACCESS_VIEW_DESC uv{};
+				uv.Format = DXGI_FORMAT_UNKNOWN;
+				uv.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+				uv.Buffer.NumElements = M.vertCapacity;
+				if (SUCCEEDED(device->CreateBuffer(&bd, nullptr, &C.normals)) && SUCCEEDED(device->CreateShaderResourceView(C.normals.Get(), &sv, &C.normalsSRV)) &&
+					SUCCEEDED(device->CreateUnorderedAccessView(C.normals.Get(), &uv, &C.normalsUAV))) {
+					C.normalsCapacity = M.vertCapacity;
+				} else {
+					C.normals.Reset();
+				}
 			}
-			C.normalsCapacity = M.vertCapacity;
+
+			WriteCoatCB(a_settings, 1.0f, 1.0f, 0);
+			ID3D11Buffer* cbs[6] = { frameCB.Get(), g_drawCB.Get(), nullptr, nullptr, M.cb.Get(), C.cb.Get() };
+			context->OMSetRenderTargets(0, nullptr, nullptr);
+			context->CSSetConstantBuffers(0, 6, cbs);
+			context->VSSetConstantBuffers(0, 6, cbs);
+			context->PSSetConstantBuffers(0, 6, cbs);
+			const UINT gx = (size + 7) / 8;
+
+			// a new body layout re-deals the tiles: what was painted belongs to the old one
+			if (C.clearWet) {
+				const float zero[4] = {};
+				context->ClearRenderTargetView(C.aRTV.Get(), zero);
+				context->ClearRenderTargetView(C.bRTV.Get(), zero);
+				context->ClearUnorderedAccessViewFloat(C.wetUAV.Get(), zero);
+				C.clearWet = false;
+			}
+
+			// 1. smooth vertex normals from this frame's skinned positions
+			if (C.normals) {
+				ID3D11ShaderResourceView* in[7] = { M.skinnedSRV.Get(), M.trisSRV.Get(), nullptr, nullptr, nullptr, M.adjStartSRV.Get(), M.adjListSRV.Get() };
+				context->CSSetShaderResources(4, 7, in);
+				ID3D11UnorderedAccessView* out[1] = { C.normalsUAV.Get() };
+				context->CSSetUnorderedAccessViews(0, 1, out, nullptr);
+				context->CSSetShader(C.csNormals.Get(), nullptr, 0);
+				context->Dispatch((M.vertCount + 255) / 256, 1, 1);
+				context->CSSetUnorderedAccessViews(0, 1, nullUAV, nullptr);
+				context->CSSetShaderResources(4, 7, nullSRV);
+			}
+
+			ID3D11RenderTargetView* rts[2] = { C.aRTV.Get(), C.bRTV.Get() };
+			context->OMSetRenderTargets(2, rts, nullptr);
+			context->OMSetDepthStencilState(surface.noDepth.Get(), 0);
+			context->RSSetState(rasterState.Get());
+			D3D11_VIEWPORT vp{ 0, 0, static_cast<float>(size), static_cast<float>(size), 0, 1 };
+			context->RSSetViewports(1, &vp);
+			context->IASetInputLayout(nullptr);
+			context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+			context->GSSetShader(nullptr, nullptr, 0);
+			context->HSSetShader(nullptr, nullptr, 0);
+			context->DSSetShader(nullptr, nullptr, 0);
+
+			// 2. the coating soaks in / dries: everything fades a little
+			if (a_dt > 0.0f) {
+				const float k = std::exp(-a_dt / std::max(a_settings.coat.fadeTime, 0.5f));
+				const float factor[4] = { k, k, k, k };
+				context->OMSetBlendState(C.fadeBlend.Get(), factor, 0xFFFFFFFF);
+				context->VSSetShader(C.vsFade.Get(), nullptr, 0);
+				context->PSSetShader(C.psFade.Get(), nullptr, 0);
+				context->Draw(3, 0);
+			}
+
+			// 3. what hit skin this frame adds its volume where it landed (once: it's removed below)
+			{
+				context->OMSetBlendState(C.addBlend.Get(), bf, 0xFFFFFFFF);
+				ID3D11ShaderResourceView* vin[8] = { particleSRV.Get(), profileSRV.Get(), nullptr, nullptr, M.skinnedSRV.Get(), M.trisSRV.Get(), C.uvSRV.Get(), C.bodiesSRV.Get() };
+				context->VSSetShaderResources(0, 8, vin);
+				context->VSSetShader(C.vsDeposit.Get(), nullptr, 0);
+				context->PSSetShader(C.psDeposit.Get(), nullptr, 0);
+				context->Draw(capacity * 6, 0);
+				context->VSSetShaderResources(0, 8, nullSRV);
+			}
+			context->OMSetRenderTargets(0, nullptr, nullptr);
+
+			// 4. a softened copy to draw (the stored coverage itself doesn't keep spreading)
+			C.drawA = C.aSRV.Get();
+			C.drawB = C.bSRV.Get();
+			if (a_settings.coat.blur > 0.01f) {
+				context->CSSetShader(C.csBlur.Get(), nullptr, 0);
+				auto pass = [&](ID3D11ShaderResourceView* a_in, ID3D11UnorderedAccessView* a_out, uint32_t a_axis) {
+					WriteCoatCB(a_settings, 1.0f, 1.0f, a_axis);
+					context->CSSetShaderResources(8, 1, &a_in);
+					context->CSSetUnorderedAccessViews(0, 1, &a_out, nullptr);
+					context->Dispatch(gx, gx, 1);
+					context->CSSetUnorderedAccessViews(0, 1, nullUAV, nullptr);
+					context->CSSetShaderResources(8, 1, nullSRV);
+				};
+				pass(C.aSRV.Get(), C.aTmpUAV.Get(), 0);
+				pass(C.aTmpSRV.Get(), C.aOutUAV.Get(), 1);
+				pass(C.bSRV.Get(), C.bTmpUAV.Get(), 0);
+				pass(C.bTmpSRV.Get(), C.bOutUAV.Get(), 1);
+				C.drawA = C.aOutSRV.Get();
+				C.drawB = C.bOutSRV.Get();
+			}
+
+			// 5. wet trace where fluid is or has been
+			{
+				ID3D11ShaderResourceView*  in[1] = { C.drawA };
+				ID3D11UnorderedAccessView* out[1] = { C.wetUAV.Get() };
+				context->CSSetShaderResources(8, 1, in);
+				context->CSSetUnorderedAccessViews(0, 1, out, nullptr);
+				context->CSSetShader(C.csWet.Get(), nullptr, 0);
+				context->Dispatch(gx, gx, 1);
+				context->CSSetUnorderedAccessViews(0, 1, nullUAV, nullptr);
+				context->CSSetShaderResources(8, 1, nullSRV);
+			}
+			C.updated = true;
 		}
 
+		// 6. nothing stays stuck as a particle: whatever hit a body or the world this frame is removed
+		if (C.csKill) {
+			ID3D11Buffer* frame[1] = { frameCB.Get() };
+			context->CSSetConstantBuffers(0, 1, frame);
+			ID3D11UnorderedAccessView* out[1] = { particleUAV.Get() };
+			context->CSSetUnorderedAccessViews(0, 1, out, nullptr);
+			context->CSSetShader(C.csKill.Get(), nullptr, 0);
+			context->Dispatch((capacity + 255) / 256, 1, 1);
+			context->CSSetUnorderedAccessViews(0, 1, nullUAV, nullptr);
+		}
+	}
+
+	void FluidRenderer::WriteCoatCB(const Settings& a_settings, float a_resX, float a_resY, uint32_t a_blurAxis)
+	{
 		struct CoatCBData
 		{
 			float    atlasTiles, tileRes, spread, wetTime;
@@ -2137,29 +2286,31 @@ namespace FluidFX
 			float    camRight[4], camUp[4];
 		} cb{};
 		static_assert(sizeof(CoatCBData) == 112);
+		const auto& c = a_settings.coat;
 		cb.atlasTiles = static_cast<float>(Coat::kTiles);
-		cb.tileRes = static_cast<float>(tileRes);
-		cb.spread = std::max(a_settings.coat.spread, 0.5f);
-		cb.wetTime = std::max(a_settings.coat.wetTime, 0.1f);
-		cb.wetDarken = std::clamp(a_settings.coat.wetDarken, 0.0f, 1.0f);
-		cb.wetGloss = std::clamp(a_settings.coat.wetGloss, 0.0f, 1.0f);
-		cb.coatOffset = std::max(a_settings.coat.offset, 0.0f);
-		cb.fluidOpacity = std::max(a_settings.coat.opacity, 0.0f);
-		cb.bumpScale = std::max(a_settings.coat.bump, 0.0f);
-		cb.depthSlack = std::max(a_settings.coat.depthSlack, 0.1f);
+		cb.tileRes = static_cast<float>(coat.tileRes);
+		cb.spread = std::max(c.spread, 0.5f);
+		cb.wetTime = std::max(c.wetTime, 0.1f);
+		cb.wetDarken = std::clamp(c.wetDarken, 0.0f, 1.0f);
+		cb.wetGloss = std::clamp(c.wetGloss, 0.0f, 1.0f);
+		cb.coatOffset = std::max(c.offset, 0.0f);
+		cb.fluidOpacity = std::max(c.opacity, 0.0f);
+		cb.bumpScale = std::max(c.bump, 0.0f);
+		cb.depthSlack = std::max(c.depthSlack, 0.1f);
 		cb.resScale[0] = a_resX;
 		cb.resScale[1] = a_resY;
-		cb.bodyCount = bodyCount;
-		cb.specStrength = std::max(a_settings.coat.specular, 0.0f);
-		cb.blurRadius = std::max(a_settings.coat.blur, 0.0f);
-		cb.fullHeight = std::max(a_settings.coat.fullHeight, 0.01f);
-		cb.brightness = std::max(a_settings.coat.brightness, 0.0f);
+		cb.bodyCount = static_cast<uint32_t>(std::min<size_t>(BodyMesh::Bodies().size(), Coat::kTiles * Coat::kTiles));
+		cb.specStrength = std::max(c.specular, 0.0f);
+		cb.blurRadius = std::max(c.blur, 0.0f);
+		cb.blurAxis = a_blurAxis;
+		cb.fullHeight = std::max(c.fullHeight, 0.01f);
+		cb.brightness = std::max(c.brightness, 0.0f);
 		{
 			// camera basis from the drawing matrix's inverse: screen right / up in world space
 			Matrix inv = curDrawVP.Invert();
 			auto toRel = [&](float x, float y) {
-				Vector4 c = Vector4::Transform(Vector4(x, y, 0.5f, 1.0f), inv);
-				return Vector3(c.x / c.w, c.y / c.w, c.z / c.w);
+				Vector4 v = Vector4::Transform(Vector4(x, y, 0.5f, 1.0f), inv);
+				return Vector3(v.x / v.w, v.y / v.w, v.z / v.w);
 			};
 			Vector3 o = toRel(0, 0), r = toRel(0.1f, 0) - o, u = toRel(0, 0.1f) - o;
 			r.Normalize();
@@ -2167,125 +2318,59 @@ namespace FluidFX
 			cb.camRight[0] = r.x, cb.camRight[1] = r.y, cb.camRight[2] = r.z;
 			cb.camUp[0] = u.x, cb.camUp[1] = u.y, cb.camUp[2] = u.z;
 		}
-		auto writeCB = [&]() {
-			D3D11_MAPPED_SUBRESOURCE m;
-			if (SUCCEEDED(context->Map(C.cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-				std::memcpy(m.pData, &cb, sizeof(cb));
-				context->Unmap(C.cb.Get(), 0);
-			}
-		};
-		writeCB();
+		D3D11_MAPPED_SUBRESOURCE m;
+		if (SUCCEEDED(context->Map(coat.cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+			std::memcpy(m.pData, &cb, sizeof(cb));
+			context->Unmap(coat.cb.Get(), 0);
+		}
+	}
 
-		ID3D11Buffer*              cbs[6] = { frameCB.Get(), g_drawCB.Get(), nullptr, nullptr, M.cb.Get(), C.cb.Get() };
-		ID3D11ShaderResourceView*  nullSRV[16] = {};
-		ID3D11UnorderedAccessView* nullUAV[1] = {};
-		const float                bf[4] = {};
-		const UINT                 gx = (size + 7) / 8;
-
-		context->OMSetRenderTargets(0, nullptr, nullptr);
-		context->CSSetConstantBuffers(0, 6, cbs);
+	bool FluidRenderer::RenderCoat(ID3D11RenderTargetView* a_target, ID3D11RenderTargetView* a_motionVectors, const Settings& a_settings,
+		ID3D11ShaderResourceView* a_sceneDepth, float a_resX, float a_resY)
+	{
+		auto& C = coat;
+		auto& M = meshes;
+		C.active = false;
+		if (!C.updated || !C.drawA || !C.drawB || !C.normals || !M.active) {
+			return false;
+		}
+		WriteCoatCB(a_settings, a_resX, a_resY, 0);
+		ID3D11Buffer*             cbs[6] = { frameCB.Get(), g_drawCB.Get(), nullptr, nullptr, M.cb.Get(), C.cb.Get() };
+		ID3D11ShaderResourceView* nullSRV[16] = {};
+		const float               bf[4] = {};
 		context->VSSetConstantBuffers(0, 6, cbs);
 		context->PSSetConstantBuffers(0, 6, cbs);
 
-		// 1. smooth vertex normals from this frame's skinned positions
-		{
-			ID3D11ShaderResourceView* in[7] = { M.skinnedSRV.Get(), M.trisSRV.Get(), nullptr, nullptr, nullptr, M.adjStartSRV.Get(), M.adjListSRV.Get() };
-			context->CSSetShaderResources(4, 7, in);
-			ID3D11UnorderedAccessView* out[1] = { C.normalsUAV.Get() };
-			context->CSSetUnorderedAccessViews(0, 1, out, nullptr);
-			context->CSSetShader(C.csNormals.Get(), nullptr, 0);
-			context->Dispatch((M.vertCount + 255) / 256, 1, 1);
-			context->CSSetUnorderedAccessViews(0, 1, nullUAV, nullptr);
-			context->CSSetShaderResources(4, 7, nullSRV);
+		// the coating, over the skinned body triangles, into the scene (+ motion vectors)
+		if (a_motionVectors) {
+			ID3D11RenderTargetView* outs[2] = { a_target, a_motionVectors };
+			context->OMSetRenderTargets(2, outs, nullptr);
+			context->OMSetBlendState(C.coatBlendMV.Get(), bf, 0xFFFFFFFF);
+		} else {
+			context->OMSetRenderTargets(1, &a_target, nullptr);
+			context->OMSetBlendState(C.coatBlend.Get(), bf, 0xFFFFFFFF);
 		}
-
-		// 2. this frame's coverage: every particle pinned to a skin triangle, splatted into its body's tile
-		{
-			const float zero[4] = {};
-			context->ClearRenderTargetView(C.aRTV.Get(), zero);
-			context->ClearRenderTargetView(C.bRTV.Get(), zero);
-			ID3D11RenderTargetView* rts[2] = { C.aRTV.Get(), C.bRTV.Get() };
-			context->OMSetRenderTargets(2, rts, nullptr);
-			context->OMSetBlendState(C.addBlend.Get(), bf, 0xFFFFFFFF);
-			context->OMSetDepthStencilState(surface.noDepth.Get(), 0);
-			context->RSSetState(rasterState.Get());
-			D3D11_VIEWPORT vp{ 0, 0, static_cast<float>(size), static_cast<float>(size), 0, 1 };
-			context->RSSetViewports(1, &vp);
-			context->IASetInputLayout(nullptr);
-			context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-			context->GSSetShader(nullptr, nullptr, 0);
-			context->HSSetShader(nullptr, nullptr, 0);
-			context->DSSetShader(nullptr, nullptr, 0);
-			ID3D11ShaderResourceView* vin[8] = { particleSRV.Get(), profileSRV.Get(), nullptr, nullptr, M.skinnedSRV.Get(), M.trisSRV.Get(), C.uvSRV.Get(), C.bodiesSRV.Get() };
-			context->VSSetShaderResources(0, 8, vin);
-			context->VSSetShader(C.vsDeposit.Get(), nullptr, 0);
-			context->PSSetShader(C.psDeposit.Get(), nullptr, 0);
-			context->Draw(capacity * 6, 0);
-			context->OMSetRenderTargets(0, nullptr, nullptr);
-			context->VSSetShaderResources(0, 8, nullSRV);
-		}
-
-		// 3. soften it inside each tile (separable, ping-ponging through the temporaries)
-		if (cb.blurRadius > 0.01f) {
-			context->CSSetShader(C.csBlur.Get(), nullptr, 0);
-			auto pass = [&](ID3D11ShaderResourceView* a_in, ID3D11UnorderedAccessView* a_out, uint32_t a_axis) {
-				cb.blurAxis = a_axis;
-				writeCB();
-				context->CSSetShaderResources(8, 1, &a_in);
-				context->CSSetUnorderedAccessViews(0, 1, &a_out, nullptr);
-				context->Dispatch(gx, gx, 1);
-				context->CSSetUnorderedAccessViews(0, 1, nullUAV, nullptr);
-				context->CSSetShaderResources(8, 1, nullSRV);
-			};
-			pass(C.aSRV.Get(), C.aTmpUAV.Get(), 0);
-			pass(C.aTmpSRV.Get(), C.aUAV.Get(), 1);
-			pass(C.bSRV.Get(), C.bTmpUAV.Get(), 0);
-			pass(C.bTmpSRV.Get(), C.bUAV.Get(), 1);
-		}
-
-		// 4. wet trace where fluid is or has been
-		{
-			if (C.clearWet) {
-				const float zero[4] = {};
-				context->ClearUnorderedAccessViewFloat(C.wetUAV.Get(), zero);
-				C.clearWet = false;
-			}
-			ID3D11ShaderResourceView*  in[1] = { C.aSRV.Get() };
-			ID3D11UnorderedAccessView* out[1] = { C.wetUAV.Get() };
-			context->CSSetShaderResources(8, 1, in);
-			context->CSSetUnorderedAccessViews(0, 1, out, nullptr);
-			context->CSSetShader(C.csWet.Get(), nullptr, 0);
-			context->Dispatch(gx, gx, 1);
-			context->CSSetUnorderedAccessViews(0, 1, nullUAV, nullptr);
-			context->CSSetShaderResources(8, 1, nullSRV);
-		}
-
-		// 5. the coating itself, over the skinned body triangles, into the scene (+ motion vectors)
-		{
-			if (a_motionVectors) {
-				ID3D11RenderTargetView* outs[2] = { a_target, a_motionVectors };
-				context->OMSetRenderTargets(2, outs, nullptr);
-				context->OMSetBlendState(C.coatBlendMV.Get(), bf, 0xFFFFFFFF);
-			} else {
-				context->OMSetRenderTargets(1, &a_target, nullptr);
-				context->OMSetBlendState(C.coatBlend.Get(), bf, 0xFFFFFFFF);
-			}
-			context->OMSetDepthStencilState(surface.noDepth.Get(), 0);
-			D3D11_VIEWPORT vp{ 0, 0, static_cast<float>(sceneCopyDesc.Width) * a_resX, static_cast<float>(sceneCopyDesc.Height) * a_resY, 0, 1 };
-			context->RSSetViewports(1, &vp);
-			ID3D11ShaderResourceView* srv[16] = { nullptr, profileSRV.Get(), a_sceneDepth, sceneCopySRV.Get(), M.skinnedSRV.Get(), M.trisSRV.Get(),
-				C.uvSRV.Get(), C.bodiesSRV.Get(), nullptr, nullptr, nullptr, C.prevSRV.Get(), C.normalsSRV.Get(), C.aSRV.Get(), C.bSRV.Get(), C.wetSRV.Get() };
-			context->VSSetShaderResources(0, 16, srv);
-			context->PSSetShaderResources(0, 16, srv);
-			ID3D11SamplerState* samplers[1] = { linearSampler.Get() };
-			context->PSSetSamplers(0, 1, samplers);
-			context->VSSetShader(C.vsCoat.Get(), nullptr, 0);
-			context->PSSetShader(C.psCoat.Get(), nullptr, 0);
-			context->Draw(M.triCount * 3, 0);
-			context->OMSetRenderTargets(0, nullptr, nullptr);
-			context->VSSetShaderResources(0, 16, nullSRV);
-			context->PSSetShaderResources(0, 16, nullSRV);
-		}
+		context->OMSetDepthStencilState(surface.noDepth.Get(), 0);
+		context->RSSetState(rasterState.Get());
+		D3D11_VIEWPORT vp{ 0, 0, static_cast<float>(sceneCopyDesc.Width) * a_resX, static_cast<float>(sceneCopyDesc.Height) * a_resY, 0, 1 };
+		context->RSSetViewports(1, &vp);
+		context->IASetInputLayout(nullptr);
+		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		context->GSSetShader(nullptr, nullptr, 0);
+		context->HSSetShader(nullptr, nullptr, 0);
+		context->DSSetShader(nullptr, nullptr, 0);
+		ID3D11ShaderResourceView* srv[16] = { nullptr, profileSRV.Get(), a_sceneDepth, sceneCopySRV.Get(), M.skinnedSRV.Get(), M.trisSRV.Get(),
+			C.uvSRV.Get(), C.bodiesSRV.Get(), nullptr, nullptr, nullptr, C.prevSRV.Get(), C.normalsSRV.Get(), C.drawA, C.drawB, C.wetSRV.Get() };
+		context->VSSetShaderResources(0, 16, srv);
+		context->PSSetShaderResources(0, 16, srv);
+		ID3D11SamplerState* samplers[1] = { linearSampler.Get() };
+		context->PSSetSamplers(0, 1, samplers);
+		context->VSSetShader(C.vsCoat.Get(), nullptr, 0);
+		context->PSSetShader(C.psCoat.Get(), nullptr, 0);
+		context->Draw(M.triCount * 3, 0);
+		context->OMSetRenderTargets(0, nullptr, nullptr);
+		context->VSSetShaderResources(0, 16, nullSRV);
+		context->PSSetShaderResources(0, 16, nullSRV);
 		C.active = true;
 		return true;
 	}

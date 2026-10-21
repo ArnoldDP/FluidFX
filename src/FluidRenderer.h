@@ -148,9 +148,12 @@ namespace FluidFX
 		bool EnsureSceneCopy(ID3D11Texture2D* a_src);
 		bool EnsureSurfaceTargets(UINT a_width, UINT a_height);
 		// coating: fluid on characters painted onto the skin (FluidCoat.hlsl). Returns true if drawn.
+		// once per frame after the solve: fade, deposit what hit skin, remove everything that hit anything
+		void UpdateCoat(const Settings& a_settings, float a_dt);
 		bool RenderCoat(ID3D11RenderTargetView* a_target, ID3D11RenderTargetView* a_motionVectors, const Settings& a_settings,
 			ID3D11ShaderResourceView* a_sceneDepth, float a_resX, float a_resY);
 		bool EnsureCoat(UINT a_tileRes);
+		void WriteCoatCB(const Settings& a_settings, float a_resX, float a_resY, uint32_t a_blurAxis);
 		struct Coat
 		{
 			static constexpr UINT kTiles = 4;  // 4 x 4 bodies
@@ -160,17 +163,21 @@ namespace FluidFX
 			bool     clearWet{ true };
 			UINT     tileRes{ 0 };
 			UINT     prevCapacity{ 0 };
-			ComPtr<ID3D11Texture2D>           aTex, bTex, aTmp, bTmp, wetTex;
+			// a/b: the persistent coverage; Out: blurred copy that is drawn; Tmp: blur scratch
+			ComPtr<ID3D11Texture2D>           aTex, bTex, aTmp, bTmp, aOut, bOut, wetTex;
 			ComPtr<ID3D11RenderTargetView>    aRTV, bRTV;
-			ComPtr<ID3D11ShaderResourceView>  aSRV, bSRV, aTmpSRV, bTmpSRV, wetSRV;
-			ComPtr<ID3D11UnorderedAccessView> aUAV, bUAV, aTmpUAV, bTmpUAV, wetUAV;
+			ComPtr<ID3D11ShaderResourceView>  aSRV, bSRV, aTmpSRV, bTmpSRV, aOutSRV, bOutSRV, wetSRV;
+			ComPtr<ID3D11UnorderedAccessView> aUAV, bUAV, aTmpUAV, bTmpUAV, aOutUAV, bOutUAV, wetUAV;
+			ID3D11ShaderResourceView*         drawA{ nullptr };  // what the coating pass reads this frame
+			ID3D11ShaderResourceView*         drawB{ nullptr };
+			bool                              updated{ false };  // UpdateCoat ran this frame
 			ComPtr<ID3D11Buffer>              uv, bodies, prev, normals, cb;
 			ComPtr<ID3D11ShaderResourceView>  uvSRV, bodiesSRV, prevSRV, normalsSRV;
 			ComPtr<ID3D11UnorderedAccessView> normalsUAV;
-			ComPtr<ID3D11VertexShader>        vsDeposit, vsCoat;
-			ComPtr<ID3D11PixelShader>         psDeposit, psCoat;
-			ComPtr<ID3D11ComputeShader>       csBlur, csWet, csNormals;
-			ComPtr<ID3D11BlendState>          addBlend, coatBlend, coatBlendMV;
+			ComPtr<ID3D11VertexShader>        vsDeposit, vsCoat, vsFade;
+			ComPtr<ID3D11PixelShader>         psDeposit, psCoat, psFade;
+			ComPtr<ID3D11ComputeShader>       csBlur, csWet, csNormals, csKill;
+			ComPtr<ID3D11BlendState>          addBlend, coatBlend, coatBlendMV, fadeBlend;
 			UINT                              normalsCapacity{ 0 };
 		} coat;
 
@@ -308,6 +315,7 @@ namespace FluidFX
 		D3D11_TEXTURE2D_DESC             sceneCopyDesc{};
 
 		float simTime{ 0.0f };
+		float coatUntil{ -1.0f };  // keep drawing until the coating has faded, even with no particles left
 
 		// this frame's / last frame's drawing camera, for temporal reprojection
 		Matrix   curDrawVP, prevDrawVP;

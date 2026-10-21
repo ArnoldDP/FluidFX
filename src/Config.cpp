@@ -19,7 +19,7 @@ namespace FluidFX
 		flowDuration, useNumArgAsIntensity, skipInternalScenes)
 
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(CoatSettings,
-		enabled, resolution, spread, blur, fullHeight, opacity, bump, specular, brightness, wetTime, wetDarken, wetGloss, offset, depthSlack)
+		enabled, resolution, spread, blur, fullHeight, opacity, bump, specular, brightness, wetTime, wetDarken, wetGloss, offset, depthSlack, fadeTime)
 
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings,
 		enabled, capacity, reverseZ, collisionThickness, depthCollision, worldGravity, lightDir, ambient,
