@@ -59,6 +59,18 @@ cbuffer CoatCB : register(b5)
 	float4 Parallax;      // height scale, march steps, self-shadow strength, on
 };
 
+// A skinned triangle that can be drawn: every vertex was actually skinned (w = 1, see BodyMesh.cpp)
+// and no edge is longer than any real body triangle could be. Otherwise it would be a sliver from
+// the body out to the world origin across the room.
+bool TriUsable(uint4 tri)
+{
+	float4 a = Skinned[tri.x], b = Skinned[tri.y], c = Skinned[tri.z];
+	if (min(a.w, min(b.w, c.w)) < 0.5f)
+		return false;
+	float3 e0 = b.xyz - a.xyz, e1 = c.xyz - b.xyz, e2 = a.xyz - c.xyz;
+	return max(dot(e0, e0), max(dot(e1, e1), dot(e2, e2))) < 30.0f * 30.0f;
+}
+
 uint BodyOfTri(uint t)
 {
 	[loop] for (uint b = 0; b < BodyCount; ++b) {
@@ -106,6 +118,8 @@ DepOut VSDeposit(uint vid : SV_VertexID)
 		return o;
 
 	uint4  tri = Tris[t];
+	if (!TriUsable(tri))
+		return o;
 	float3 b = float3(1.0f - p.local0.x - p.local0.y, p.local0.x, p.local0.y);
 	float2 uv0 = UVs[tri.x], uv1 = UVs[tri.y], uv2 = UVs[tri.z];
 	float2 uv = uv0 * b.x + uv1 * b.y + uv2 * b.z;
@@ -285,6 +299,8 @@ CoatOut VSCoat(uint vid : SV_VertexID)
 	if (body == 0xFFFFFFFFu)
 		return o;
 	uint4 tri = Tris[t];
+	if (!TriUsable(tri))
+		return o;  // all three corners agree, so the whole triangle is dropped
 	uint  c = vid % 3u;
 	uint  v = c == 0 ? tri.x : (c == 1 ? tri.y : tri.z);
 	float3 n = Normals[v].xyz;

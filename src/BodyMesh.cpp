@@ -439,7 +439,9 @@ namespace FluidFX::BodyMesh
 					wsum += w;
 				}
 				if (wsum > 1e-5f) p = p / wsum;
-				out[base + v] = { p.x, p.y, p.z, 1.0f };
+				// w = 0 marks a vertex none of whose bones were found: its position is meaningless
+				// (the world origin), and a triangle using it would stretch across the whole cell
+				out[base + v] = { p.x, p.y, p.z, wsum > 1e-5f ? 1.0f : 0.0f };
 			}
 		}
 

@@ -23,6 +23,11 @@ void CSTriBin(uint3 id : SV_DispatchThreadID)
 	if (id.x >= MeshTriCount)
 		return;
 	uint4 t = MeshTris[id.x];
+	TriNext[id.x] = -1;
+	// a corner that wasn't skinned (w = 0, see BodyMesh.cpp) sits at the world origin: leave the
+	// triangle out, so nothing can collide with or stick to a sliver stretched across the room
+	if (min(Skinned[t.x].w, min(Skinned[t.y].w, Skinned[t.z].w)) < 0.5f)
+		return;
 	float3 c = (Skinned[t.x].xyz + Skinned[t.y].xyz + Skinned[t.z].xyz) / 3.0f;
 	int prev;
 	InterlockedExchange(TriHead[TriHash(int3(floor(c / MeshCell)))], int(id.x), prev);
