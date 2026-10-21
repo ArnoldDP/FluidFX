@@ -130,6 +130,12 @@ namespace FluidFX::Menu
 						Tooltip("Samples along the view ray. More = cleaner edges on thick blobs, slower.");
 						g_dirtySettings |= Slider("Self-shadowing", &s.coat.selfShadow, 0.0f, 1.0f, "How dark thick fluid makes the skin and fluid behind it, away from the light.");
 					}
+					g_dirtySettings |= ImGui::Checkbox("Running fluid", &s.coat.flow);
+					Tooltip("Fluid thicker than a thin clinging film runs down the body with gravity, in whatever position the character is in, leaving a wet trail.");
+					if (s.coat.flow) {
+						g_dirtySettings |= Slider("Run speed", &s.coat.flowSpeed, 0.5f, 30.0f, "How fast overflowing fluid runs down a vertical surface (units per second).", "%.1f");
+						g_dirtySettings |= Slider("Clinging film", &s.coat.flowHold, 0.05f, 1.5f, "How much fluid clings in place, as a fraction of a full layer. Only what's above this runs. Lower = runs sooner, thinner drips.");
+					}
 					g_dirtySettings |= Slider("Coating fade time", &s.coat.fadeTime, 2.0f, 600.0f, "How long fluid on skin lasts before it has mostly soaked in / dried (seconds to fade to about a third).", "%.0f s");
 					g_dirtySettings |= Slider("Wet trace time", &s.coat.wetTime, 1.0f, 120.0f, "How long skin stays wet where fluid has been.", "%.0f s");
 					g_dirtySettings |= Slider("Wet darkening", &s.coat.wetDarken, 0.0f, 0.8f, "How much wet skin darkens.");

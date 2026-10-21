@@ -43,7 +43,7 @@ namespace FluidFX
 		flowDuration, useNumArgAsIntensity, skipInternalScenes)
 
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(CoatSettings,
-		enabled, resolution, spread, blur, fullHeight, opacity, bump, specular, brightness, wetTime, wetDarken, wetGloss, offset, depthSlack, fadeTime, streakTime, streakMax, parallax, heightScale, parallaxSteps, selfShadow)
+		enabled, resolution, spread, blur, fullHeight, opacity, bump, specular, brightness, wetTime, wetDarken, wetGloss, offset, depthSlack, fadeTime, streakTime, streakMax, parallax, heightScale, parallaxSteps, selfShadow, flow, flowSpeed, flowHold)
 
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(TrailSettings,
 		enabled, time, maxLength, taper, minSpeed)

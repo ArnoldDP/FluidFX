@@ -332,6 +332,16 @@ namespace FluidFX
 				auto fv = Compile(L"FluidCoat.hlsl", "VSFade", "vs_5_0", err);
 				auto fp = Compile(L"FluidCoat.hlsl", "PSFade", "ps_5_0", err);
 				auto ck = Compile(L"FluidCoat.hlsl", "CSKillStuck", "cs_5_0", err);
+				// running fluid is optional within the coating
+				if (auto gv = Compile(L"FluidCoat.hlsl", "VSGrav", "vs_5_0", err)) {
+					device->CreateVertexShader(gv->GetBufferPointer(), gv->GetBufferSize(), nullptr, coat.vsGrav.ReleaseAndGetAddressOf());
+				}
+				if (auto gp = Compile(L"FluidCoat.hlsl", "PSGrav", "ps_5_0", err)) {
+					device->CreatePixelShader(gp->GetBufferPointer(), gp->GetBufferSize(), nullptr, coat.psGrav.ReleaseAndGetAddressOf());
+				}
+				if (auto cf = Compile(L"FluidCoat.hlsl", "CSFlow", "cs_5_0", err)) {
+					device->CreateComputeShader(cf->GetBufferPointer(), cf->GetBufferSize(), nullptr, coat.csFlow.ReleaseAndGetAddressOf());
+				}
 				coat.shadersOk = dv && dp && cv && cp && cb && cw && cn && fv && fp && ck &&
 					SUCCEEDED(device->CreateVertexShader(fv->GetBufferPointer(), fv->GetBufferSize(), nullptr, coat.vsFade.ReleaseAndGetAddressOf())) &&
 					SUCCEEDED(device->CreatePixelShader(fp->GetBufferPointer(), fp->GetBufferSize(), nullptr, coat.psFade.ReleaseAndGetAddressOf())) &&
@@ -2009,10 +2019,10 @@ namespace FluidFX
 		if (C.aTex && C.tileRes == a_tileRes) {
 			return true;
 		}
-		C.aTex.Reset(), C.bTex.Reset(), C.aTmp.Reset(), C.bTmp.Reset(), C.aOut.Reset(), C.bOut.Reset(), C.wetTex.Reset();
-		C.aRTV.Reset(), C.bRTV.Reset();
-		C.aSRV.Reset(), C.bSRV.Reset(), C.aTmpSRV.Reset(), C.bTmpSRV.Reset(), C.aOutSRV.Reset(), C.bOutSRV.Reset(), C.wetSRV.Reset();
-		C.aUAV.Reset(), C.bUAV.Reset(), C.aTmpUAV.Reset(), C.bTmpUAV.Reset(), C.aOutUAV.Reset(), C.bOutUAV.Reset(), C.wetUAV.Reset();
+		C.aTex.Reset(), C.bTex.Reset(), C.aTmp.Reset(), C.bTmp.Reset(), C.aOut.Reset(), C.bOut.Reset(), C.wetTex.Reset(), C.gravTex.Reset();
+		C.aRTV.Reset(), C.bRTV.Reset(), C.gravRTV.Reset();
+		C.aSRV.Reset(), C.bSRV.Reset(), C.aTmpSRV.Reset(), C.bTmpSRV.Reset(), C.aOutSRV.Reset(), C.bOutSRV.Reset(), C.wetSRV.Reset(), C.gravSRV.Reset();
+		C.aUAV.Reset(), C.bUAV.Reset(), C.aTmpUAV.Reset(), C.bTmpUAV.Reset(), C.aOutUAV.Reset(), C.bOutUAV.Reset(), C.wetUAV.Reset(), C.gravUAV.Reset();
 		C.drawA = C.drawB = nullptr;
 		C.tileRes = 0;
 		const UINT size = a_tileRes * Coat::kTiles;
@@ -2034,11 +2044,12 @@ namespace FluidFX
 		          make(DXGI_FORMAT_R16G16B16A16_FLOAT, false, C.aTmp, nullptr, C.aTmpSRV, C.aTmpUAV) &&
 		          make(DXGI_FORMAT_R16G16B16A16_FLOAT, false, C.bTmp, nullptr, C.bTmpSRV, C.bTmpUAV) &&
 		          make(DXGI_FORMAT_R16G16B16A16_FLOAT, false, C.aOut, nullptr, C.aOutSRV, C.aOutUAV) &&
+		          make(DXGI_FORMAT_R16G16B16A16_FLOAT, true, C.gravTex, &C.gravRTV, C.gravSRV, C.gravUAV) &&
 		          make(DXGI_FORMAT_R16G16B16A16_FLOAT, false, C.bOut, nullptr, C.bOutSRV, C.bOutUAV) &&
 		          make(DXGI_FORMAT_R32_FLOAT, false, C.wetTex, nullptr, C.wetSRV, C.wetUAV);  // read-write in place: R32
 		if (!C.cb) {
 			D3D11_BUFFER_DESC bd{};
-			bd.ByteWidth = 128;
+			bd.ByteWidth = 144;
 			bd.Usage = D3D11_USAGE_DYNAMIC;
 			bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 			bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -2194,6 +2205,36 @@ namespace FluidFX
 			}
 			context->OMSetRenderTargets(0, nullptr, nullptr);
 
+			// 3b. running fluid: gravity map from the posed bodies, then excess fluid runs downhill
+			if (a_settings.coat.flow && C.csFlow && C.vsGrav && C.psGrav && a_dt > 0.0f) {
+				const float zero[4] = {};
+				context->ClearRenderTargetView(C.gravRTV.Get(), zero);
+				ID3D11RenderTargetView* grt[1] = { C.gravRTV.Get() };
+				context->OMSetRenderTargets(1, grt, nullptr);
+				context->OMSetBlendState(nullptr, bf, 0xFFFFFFFF);
+				ID3D11ShaderResourceView* vin[8] = { nullptr, nullptr, nullptr, nullptr, M.skinnedSRV.Get(), M.trisSRV.Get(), C.uvSRV.Get(), C.bodiesSRV.Get() };
+				context->VSSetShaderResources(0, 8, vin);
+				context->VSSetShader(C.vsGrav.Get(), nullptr, 0);
+				context->PSSetShader(C.psGrav.Get(), nullptr, 0);
+				context->Draw(M.triCount * 3, 0);
+				context->OMSetRenderTargets(0, nullptr, nullptr);
+				context->VSSetShaderResources(0, 8, nullSRV);
+
+				ID3D11ShaderResourceView* fin[3] = { C.gravSRV.Get(), C.aSRV.Get(), C.bSRV.Get() };
+				context->CSSetShaderResources(16, 3, fin);
+				ID3D11UnorderedAccessView* fout[2] = { C.aTmpUAV.Get(), C.bTmpUAV.Get() };
+				context->CSSetUnorderedAccessViews(0, 2, fout, nullptr);
+				ID3D11SamplerState* samplers[1] = { linearSampler.Get() };
+				context->CSSetSamplers(0, 1, samplers);
+				context->CSSetShader(C.csFlow.Get(), nullptr, 0);
+				context->Dispatch(gx, gx, 1);
+				ID3D11UnorderedAccessView* nullUAV2[2] = {};
+				context->CSSetUnorderedAccessViews(0, 2, nullUAV2, nullptr);
+				context->CSSetShaderResources(16, 3, nullSRV);
+				context->CopyResource(C.aTex.Get(), C.aTmp.Get());
+				context->CopyResource(C.bTex.Get(), C.bTmp.Get());
+			}
+
 			// 4. a softened copy to draw (the stored coverage itself doesn't keep spreading)
 			C.drawA = C.aSRV.Get();
 			C.drawB = C.bSRV.Get();
@@ -2254,8 +2295,12 @@ namespace FluidFX
 			float    fullHeight, brightness, streakTime, streakMax;
 			float    camRight[4], camUp[4];
 			float    parallax[4];
+			float    flow[4];
 		} cb{};
-		static_assert(sizeof(CoatCBData) == 128);
+		static_assert(sizeof(CoatCBData) == 144);
+		cb.flow[0] = std::max(a_settings.coat.flowSpeed, 0.0f);
+		cb.flow[1] = std::clamp(a_settings.coat.flowHold, 0.01f, 4.0f);
+		cb.flow[2] = (a_settings.coat.flow && coat.csFlow && coat.vsGrav && coat.psGrav) ? 1.0f : 0.0f;
 		cb.streakTime = std::clamp(a_settings.coat.streakTime, 0.0f, 0.5f);
 		cb.streakMax = std::max(a_settings.coat.streakMax, 0.1f);
 		cb.parallax[0] = std::max(a_settings.coat.heightScale, 0.0f);

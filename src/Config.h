@@ -137,8 +137,8 @@ namespace FluidFX
 	{
 		bool  enabled{ true };
 		int   resolution{ 512 };      // texels per body (atlas tile side)
-		float spread{ 2.5f };         // footprint of one particle, relative to its radius
-		float blur{ 1.5f };           // extra blur in the atlas (texels)
+		float spread{ 1.3f };         // footprint of one particle, relative to its radius
+		float blur{ 0.5f };           // extra blur in the atlas (texels)
 		float fullHeight{ 0.25f };    // coverage (units) that counts as a full layer of fluid
 		float opacity{ 3.0f };        // how quickly thicker coverage turns opaque
 		float bump{ 1.0f };           // relief from the coverage
@@ -156,6 +156,9 @@ namespace FluidFX
 		float heightScale{ 3.0f };    // exaggerates the coating's height for parallax and relief
 		int   parallaxSteps{ 12 };
 		float selfShadow{ 0.6f };
+		bool  flow{ true };           // fluid above the held film runs down the body (drips, wet trails)
+		float flowSpeed{ 6.0f };      // units per second down a vertical surface, at full overflow
+		float flowHold{ 0.35f };      // fraction of a full layer that clings instead of running
 	};
 
 	struct Settings

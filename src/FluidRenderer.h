@@ -166,19 +166,19 @@ namespace FluidFX
 			UINT     tileRes{ 0 };
 			UINT     prevCapacity{ 0 };
 			// a/b: the persistent coverage; Out: blurred copy that is drawn; Tmp: blur scratch
-			ComPtr<ID3D11Texture2D>           aTex, bTex, aTmp, bTmp, aOut, bOut, wetTex;
-			ComPtr<ID3D11RenderTargetView>    aRTV, bRTV;
-			ComPtr<ID3D11ShaderResourceView>  aSRV, bSRV, aTmpSRV, bTmpSRV, aOutSRV, bOutSRV, wetSRV;
-			ComPtr<ID3D11UnorderedAccessView> aUAV, bUAV, aTmpUAV, bTmpUAV, aOutUAV, bOutUAV, wetUAV;
+			ComPtr<ID3D11Texture2D>           aTex, bTex, aTmp, bTmp, aOut, bOut, wetTex, gravTex;
+			ComPtr<ID3D11RenderTargetView>    aRTV, bRTV, gravRTV;
+			ComPtr<ID3D11ShaderResourceView>  aSRV, bSRV, aTmpSRV, bTmpSRV, aOutSRV, bOutSRV, wetSRV, gravSRV;
+			ComPtr<ID3D11UnorderedAccessView> aUAV, bUAV, aTmpUAV, bTmpUAV, aOutUAV, bOutUAV, wetUAV, gravUAV;
 			ID3D11ShaderResourceView*         drawA{ nullptr };  // what the coating pass reads this frame
 			ID3D11ShaderResourceView*         drawB{ nullptr };
 			bool                              updated{ false };  // UpdateCoat ran this frame
 			ComPtr<ID3D11Buffer>              uv, bodies, prev, normals, cb;
 			ComPtr<ID3D11ShaderResourceView>  uvSRV, bodiesSRV, prevSRV, normalsSRV;
 			ComPtr<ID3D11UnorderedAccessView> normalsUAV;
-			ComPtr<ID3D11VertexShader>        vsDeposit, vsCoat, vsFade;
-			ComPtr<ID3D11PixelShader>         psDeposit, psCoat, psFade;
-			ComPtr<ID3D11ComputeShader>       csBlur, csWet, csNormals, csKill;
+			ComPtr<ID3D11VertexShader>        vsDeposit, vsCoat, vsFade, vsGrav;
+			ComPtr<ID3D11PixelShader>         psDeposit, psCoat, psFade, psGrav;
+			ComPtr<ID3D11ComputeShader>       csBlur, csWet, csNormals, csKill, csFlow;
 			ComPtr<ID3D11BlendState>          addBlend, coatBlend, coatBlendMV, fadeBlend;
 			UINT                              normalsCapacity{ 0 };
 		} coat;

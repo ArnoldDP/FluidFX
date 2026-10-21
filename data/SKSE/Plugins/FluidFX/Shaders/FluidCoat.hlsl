@@ -14,6 +14,8 @@
 //   VSFade/PSFade        the whole atlas fades (blend factor), absorbing old fluid
 //   VSDeposit/PSDeposit  footprints of particles that hit skin this frame (ADD, two targets)
 //   CSKillStuck          every particle that hit anything this frame is removed
+//   VSGrav/PSGrav        which way is downhill at every texel of the posed bodies (gravity map)
+//   CSFlow               fluid above a held film runs downhill, leaving a wet trail
 //   CSBlur               separable blur inside each tile, into a display copy
 //   CSWet                wet trace: max(decayed trace, current coverage)
 //   CSNormals            smooth vertex normals from the skinned positions
@@ -57,6 +59,7 @@ cbuffer CoatCB : register(b5)
 	float4 CamRight;      // camera basis (screen-space offsets for refraction / reflection)
 	float4 CamUp;
 	float4 Parallax;      // height scale, march steps, self-shadow strength, on
+	float4 Flow;          // speed (units/s down a vertical surface), hold (fraction of a full layer that stays), on, unused
 };
 
 // A skinned triangle that can be drawn: every vertex was actually skinned (w = 1, see BodyMesh.cpp)
@@ -500,7 +503,7 @@ CoatPS PSCoat(CoatOut i)
 		col *= maxL / l;
 
 	CoatPS o;
-	o.color = float4(col, saturate(max(wet * 4.0f, h / max(FullHeight * 0.05f, 1e-5f))) * vis);
+	o.color = float4(col, saturate(max(wet, smoothstep(0.0f, FullHeight * 0.15f, h))) * vis);
 	float4 cur = mul(CurUnjittered, float4(i.rel, 1.0f));
 	float4 prev = mul(PrevUnjittered, float4(i.prevRel, 1.0f));
 	o.motion = float2(-0.5f, 0.5f) * (cur.xy / max(cur.w, 1e-4f) - prev.xy / max(prev.w, 1e-4f));
@@ -541,4 +544,120 @@ void CSKillStuck(uint3 id : SV_DispatchThreadID)
 	uint f = KillParticles[id.x].flags;
 	if ((f & FLAG_ALIVE) && (f & FLAG_STUCK))
 		KillParticles[id.x].flags = 0;
+}
+
+// ---------------------------------------------------------------- running fluid
+
+// Gravity map: every body triangle drawn into its tile of the atlas, writing the direction "down"
+// takes in the body's texture space at that point (xy, a unit vector in tile uv), how steep the
+// surface is (z: 0 level, 1 vertical) and how much tile uv one world unit is along that direction
+// (w; 0 = no body here). Rebuilt every frame from the posed mesh, so fluid runs the right way
+// whatever position the character is in.
+struct GravOut
+{
+	float4 pos : SV_Position;
+	nointerpolation float4 g : TEXCOORD0;
+};
+
+GravOut VSGrav(uint vid : SV_VertexID)
+{
+	GravOut o = (GravOut)0;
+	o.pos = float4(2, 2, 2, 1);
+	uint t = vid / 3u;
+	if (t >= MeshTriCount)
+		return o;
+	uint body = BodyOfTri(t);
+	if (body == 0xFFFFFFFFu)
+		return o;
+	uint4 tri = Tris[t];
+	if (!TriUsable(tri))
+		return o;
+	float3 p0 = Skinned[tri.x].xyz, p1 = Skinned[tri.y].xyz, p2 = Skinned[tri.z].xyz;
+	float2 u0 = UVs[tri.x], u1 = UVs[tri.y], u2 = UVs[tri.z];
+	float3 e1w = p1 - p0, e2w = p2 - p0;
+	float2 e1 = u1 - u0, e2 = u2 - u0;
+	float3 n = cross(e1w, e2w);
+	if (dot(n, n) < 1e-12f)
+		return o;
+	n = normalize(n);
+	float3 down = float3(0, 0, -1);
+	float3 vt = down - n * dot(down, n);  // downhill along the surface; its length is the steepness
+	float  slope = length(vt);
+	float2 dir = float2(0, 0);
+	float  uvPerUnit = 0.0f;
+	float  g11 = dot(e1w, e1w), g12 = dot(e1w, e2w), g22 = dot(e2w, e2w);
+	float  det = g11 * g22 - g12 * g12;
+	if (slope > 1e-3f && det > 1e-12f) {
+		float  r1 = dot(e1w, vt), r2 = dot(e2w, vt);
+		float2 ab = float2(g22 * r1 - g12 * r2, g11 * r2 - g12 * r1) / det;
+		float2 du = ab.x * e1 + ab.y * e2;  // uv change for moving by vt
+		float  l = length(du);
+		if (l > 1e-8f) {
+			dir = du / l;
+			uvPerUnit = l / slope;
+		}
+	}
+	if (uvPerUnit <= 0.0f) {
+		// level here: nothing runs, but mark it as body
+		float areaUV = abs(e1.x * e2.y - e1.y * e2.x);
+		uvPerUnit = sqrt(areaUV / max(length(cross(e1w, e2w)), 1e-8f));
+		slope = 0.0f;
+	}
+	uint  c = vid % 3u;
+	float2 uv = c == 0 ? u0 : (c == 1 ? u1 : u2);
+	float2 tile = float2(body % (uint)AtlasTiles, body / (uint)AtlasTiles);
+	float2 a = (tile + saturate(uv)) / AtlasTiles;
+	o.pos = float4(a.x * 2.0f - 1.0f, 1.0f - a.y * 2.0f, 0.5f, 1.0f);
+	o.g = float4(dir, slope, uvPerUnit);
+	return o;
+}
+
+float4 PSGrav(GravOut i) : SV_Target
+{
+	return i.g;
+}
+
+Texture2D<float4>   GravMap  : register(t16);
+Texture2D<float4>   FlowInA  : register(t17);
+Texture2D<float4>   FlowInB  : register(t18);
+RWTexture2D<float4> FlowOutA : register(u0);
+RWTexture2D<float4> FlowOutB : register(u1);
+
+// Fluid running down the body. Only what's above the hold height moves (thin film stays: the wet
+// trail); it moves downhill at a speed set by the slope and by how much fluid there is, carrying its
+// colour and material with it. Semi-Lagrangian: each texel takes the running fluid from where it
+// was a moment ago. The speed comes from the thicker of here and just uphill, so the front of a
+// drip advances into dry skin instead of waiting for fluid that hasn't arrived. Nothing runs off
+// the body or across into another body's tile.
+[numthreads(8, 8, 1)]
+void CSFlow(uint3 id : SV_DispatchThreadID)
+{
+	uint size = (uint)(AtlasTiles * TileRes);
+	if (any(id.xy >= size))
+		return;
+	float4 a = FlowInA.Load(int3(id.xy, 0));
+	float4 b = FlowInB.Load(int3(id.xy, 0));
+	float4 g = GravMap.Load(int3(id.xy, 0));
+	if (g.w <= 0.0f || Flow.z < 0.5f) {
+		FlowOutA[id.xy] = a;
+		FlowOutB[id.xy] = b;
+		return;
+	}
+	float2 uv = (float2(id.xy) + 0.5f) / size;
+	float2 tileMin = floor(uv * AtlasTiles) / AtlasTiles;
+	float  hold = max(Flow.y * FullHeight, 1e-4f);
+	float2 dirA = g.xy / AtlasTiles;          // atlas uv per tile uv
+	float2 texelStep = g.xy / size;
+	float  hUp = max(a.a, FlowInA.SampleLevel(LinearClamp, ClampTile(uv - texelStep * 1.5f, tileMin), 0).a);
+	float  speed = Flow.x * g.z * saturate((hUp - hold) / hold);  // world units per second
+	float2 src = ClampTile(uv - dirA * g.w * speed * DeltaTime, tileMin);
+	if (GravMap.SampleLevel(LinearClamp, src, 0).w <= 0.0f)
+		src = uv;  // nothing comes from outside the body
+	float4 sa = FlowInA.SampleLevel(LinearClamp, src, 0);
+	float4 sb = FlowInB.SampleLevel(LinearClamp, src, 0);
+	// what stays here (up to the hold) + what ran in (the part above the hold where it came from)
+	float keep = a.a > 1e-6f ? min(a.a, hold) / a.a : 0.0f;
+	float came = sa.a > 1e-6f ? max(sa.a - hold, 0.0f) / sa.a : 0.0f;
+	FlowOutA[id.xy] = a * keep + sa * came;
+	FlowOutB[id.xy] = b * keep + sb * came;
 }
