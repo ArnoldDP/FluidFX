@@ -200,12 +200,7 @@ void MeshFrame(uint t, float3 local, out float3 pos, out float3 n)
 	float3 ng = cross(b - a, c - a);
 	ng = dot(ng, ng) > 1e-12 ? normalize(ng) : float3(0, 0, 1);
 	float3 bc = float3(1.0 - local.x - local.y, local.x, local.y);
-	// The stored offset was measured for a round particle whose centre sits about one radius
-	// above the skin. Actor film is rendered as a thin disc, so keeping that centre height makes
-	// the visible coating hover. Retain a small clearance, while preserving any extra separation.
-	float side = local.z < 0.0 ? -1.0 : 1.0;
-	float offset = side * max(abs(local.z) - gPbf2.y * 0.75, gPbf2.y * 0.1) + gFilm.w;
-	pos = a * bc.x + b * bc.y + c * bc.z + ng * offset;
+	pos = a * bc.x + b * bc.y + c * bc.z + ng * local.z;
 	n = local.z >= 0 ? ng : -ng;
 }
 
@@ -359,62 +354,42 @@ bool MeshContact(float3 prevW, inout float3 np, out float3 nW, out uint triOut, 
 	if (gMesh.y < 0.5 || MeshEnabled == 0 || MeshTriCount == 0) return false;
 	float pr = gPbf2.y;
 	float reach = pr * 1.5;
-	float3 travel = np - prevW;
-	float  travelLen = length(travel);
-	// Search along the whole movement segment, not just at its endpoint. Sampling no farther
-	// apart than 0.75 radii ensures a fast particle cannot step through a thin skin triangle.
-	uint steps = (uint)clamp(ceil(travelLen / max(pr * 0.75, 0.25)), 1.0, 24.0);
-	[loop] for (uint step = 1; step <= steps; ++step) {
-		float3 samplePos = lerp(prevW, np, (float)step / steps);
-		float bestD = reach * reach;
-		bool  found = false;
-		float3 bestCp = 0;
-		float3 bestBary = float3(1, 0, 0);
-		uint   bestTri = 0;
-		int3   cell = (int3)floor(samplePos / MeshCell);
-		[loop] for (int dz = -1; dz <= 1; ++dz)
-		[loop] for (int dy = -1; dy <= 1; ++dy)
-		[loop] for (int dx = -1; dx <= 1; ++dx) {
-			int  t = tTriHead[TriHash(cell + int3(dx, dy, dz))];
-			uint guard = 0;
-			[loop] while (t >= 0 && guard++ < 96) {
-				float3 a, b, c;
-				TriVerts((uint)t, a, b, c);
-				float3 bc = ClosestBary(samplePos, a, b, c);
-				float3 cp = a * bc.x + b * bc.y + c * bc.z;
-				float3 d = samplePos - cp;
-				float  d2 = dot(d, d);
-				if (d2 < bestD) {
-					bestD = d2;
-					found = true;
-					bestTri = (uint)t;
-					bestBary = bc;
-					bestCp = cp;
-				}
-				t = tTriNext[t];
+	float bestD = reach * reach;
+	bool  found = false;
+	float3 bestCp = 0;
+	int3  cell = (int3)floor(np / MeshCell);
+	[loop] for (int dz = -1; dz <= 1; ++dz)
+	[loop] for (int dy = -1; dy <= 1; ++dy)
+	[loop] for (int dx = -1; dx <= 1; ++dx) {
+		int  t = tTriHead[TriHash(cell + int3(dx, dy, dz))];
+		uint guard = 0;
+		[loop] while (t >= 0 && guard++ < 96) {
+			float3 a, b, c;
+			TriVerts((uint)t, a, b, c);
+			float3 bc = ClosestBary(np, a, b, c);
+			float3 cp = a * bc.x + b * bc.y + c * bc.z;
+			float3 d = np - cp;
+			float  d2 = dot(d, d);
+			if (d2 < bestD) {
+				bestD = d2;
+				found = true;
+				triOut = (uint)t;
+				baryOut = bc;
+				bestCp = cp;
 			}
+			t = tTriNext[t];
 		}
-		if (!found) continue;
-
-		triOut = bestTri;
-		baryOut = bestBary;
-		float3 a, b, c;
-		TriVerts(triOut, a, b, c);
-		float3 ng = cross(b - a, c - a);
-		ng = dot(ng, ng) > 1e-12 ? normalize(ng) : float3(0, 0, 1);
-		float side = dot(prevW - bestCp, ng);
-		if (abs(side) < 1e-4) side = dot(samplePos - bestCp, ng);
-		nW = side >= 0 ? ng : -ng;
-
-		// Keep the remaining tangential motion so impacts slide along the body. Remove only the
-		// part of the remaining step that would carry the particle through the skin.
-		float3 remainder = np - samplePos;
-		float inward = dot(remainder, nW);
-		if (inward < 0.0) remainder -= nW * inward;
-		np = bestCp + nW * pr + remainder;
-		return true;
 	}
-	return false;
+	if (!found) return false;
+	float3 a, b, c;
+	TriVerts(triOut, a, b, c);
+	float3 ng = cross(b - a, c - a);
+	ng = dot(ng, ng) > 1e-12 ? normalize(ng) : float3(0, 0, 1);
+	float side = dot(prevW - bestCp, ng);
+	if (abs(side) < 1e-4) side = dot(np - bestCp, ng);
+	nW = side >= 0 ? ng : -ng;
+	if (dot(np - bestCp, nW) < pr) np = bestCp + nW * pr;
+	return true;
 }
 
 // ---- Kernels ----------------------------------------------------------------------------------

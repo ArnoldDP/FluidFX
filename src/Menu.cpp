@@ -69,17 +69,6 @@ namespace FluidFX::Menu
 			g_dirtySettings |= ImGui::Checkbox("Stabilize (un-jittered camera)", &s.drawUnjittered);
 			Tooltip("The fluid is drawn after the game's TAA, so drawing with TAA's per-frame camera jitter makes it wobble. Leave on unless it misaligns with the scene.");
 			if (s.renderMode == 1) {
-				g_dirtySettings |= ImGui::Checkbox("Actor strands as tube meshes", &s.actorBondMeshes);
-				Tooltip("Draw bonds touching actor-attached particles as GPU-generated tapered tube geometry. Other bonds keep the existing liquid-surface rendering. Disable for the original all-screen-space look.");
-				if (s.solver == 0) {
-					g_dirtySettings |= ImGui::Checkbox("Trails behind disconnected particles", &s.particleTrails);
-					Tooltip("Draw a short tapered streak behind fast particles with no live parent or web bond. FluidFX solver, Liquid surface mode only.");
-					if (s.particleTrails) {
-						g_dirtySettings |= Slider("Trail length", &s.trailLength, 0.0f, 20.0f, "Maximum tail length in game units; longer tails appear as particles move faster.");
-						g_dirtySettings |= Slider("Trail taper width", &s.trailWidth, 0.02f, 0.8f, "Tail radius as a fraction of the particle radius.");
-						g_dirtySettings |= Slider("Trail speed threshold", &s.trailMinSpeed, 1.0f, 300.0f, "Trails begin at this particle speed and reach full length at twice this speed.", "%.0f");
-					}
-				}
 				g_dirtySettings |= Slider("Smoothing multiplier", &s.surfaceSmoothing, 0.0f, 3.0f, "Scales every profile's smoothing. 0 = tubes only, no blending.");
 				g_dirtySettings |= ImGui::SliderInt("Smoothing passes", &s.smoothIterations, 1, 4);
 				Tooltip("Rounds of a-trous smoothing (each covers 1 to 16 px scales). More = smoother, merges more.");
@@ -98,7 +87,7 @@ namespace FluidFX::Menu
 
 				ImGui::SeparatorText("Particle shape");
 				g_dirtySettings |= ImGui::Checkbox("Draw strands as tubes", &s.ropeTubes);
-				Tooltip("Draws continuous velocity-curved tubes along validated parent links and removes those linked beads. Works with both solvers; costs an extra strand draw.");
+				Tooltip("Off (default): airborne fluid is drawn as particles stretched along their motion and blended over frames, like the old shader, so streams read as smooth arcs. On: straight tubes between strand particles.");
 				g_dirtySettings |= Slider("Drawn size", &s.renderRadiusScale, 0.5f, 3.0f, "Drawn particle size relative to the simulated one. Bigger overlaps into a continuous surface.");
 				g_dirtySettings |= Slider("Neighbour shaping", &s.stretchAmount, 0.0f, 1.0f, "0 = round particles, 1 = flattened/stretched to fit their neighbours (sheets, puddles).");
 				g_dirtySettings |= Slider("Max stretch", &s.maxStretch, 1.0f, 8.0f, "Longest to shortest axis cap.");

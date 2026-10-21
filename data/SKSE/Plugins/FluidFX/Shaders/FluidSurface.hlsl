@@ -26,14 +26,10 @@ cbuffer DrawCB : register(b1)
 	float  DepthBias;   // slack when testing fluid against scene depth (units)
 	float  FilmSlack;   // extra slack for fluid lying on a surface (it sits at the surface's depth)
 	float  SpecularAA;  // 1 = widen highlights where the normal changes within a pixel
-	float  RopeTubes;   // classic solver: suppress linked airborne beads for the curved-tube pass
-	float2 DrawUnused;
-	float  ActorBondMeshes;
-	float  DrawPad;
-	float  TrailEnabled;
-	float  TrailLength;
-	float  TrailWidth;
-	float  TrailMinSpeed;
+	float  RopeTubes;   // 1 = strands drawn as tubes; 0 = velocity-stretched particles (old shader)
+	float2 DrawResScale;
+	float  CoatActive;  // 1 = fluid on skin triangles is drawn by the coating pass instead
+	float  DrawPad2;
 };
 
 #define NO_DEPTH 1e9f
@@ -69,7 +65,7 @@ VSOut VSSurface(uint vid : SV_VertexID)
 	Particle p = Particles[slot];
 	if ((p.flags & FLAG_ALIVE) == 0 || p.wet <= 0.0f)
 		return o;
-	if (DrawPad > 0.5f && (p.flags & FLAG_MESH))
+	if (CoatActive > 0.5f && (p.flags & FLAG_MESH))
 		return o;  // on a skin triangle: drawn by the coating pass (FluidCoat.hlsl) instead
 
 	Profile pr = Profiles[p.profile];
@@ -106,29 +102,34 @@ VSOut VSSurface(uint vid : SV_VertexID)
 		o.rel = wr;
 		return o;
 	}
-	// With curved tubes enabled, remove the linked airborne bead bodies; the
-	// tube spans themselves provide their continuous surface and keep unlinked
-	// drops / stream roots as ordinary particles.
-	if (RopeTubes > 0.5f && !(p.flags & FLAG_STUCK) && p.parentSerial != 0 && pr.stringiness > 0.05f) {
-		Particle parent = Particles[p.parent];
-		if ((parent.flags & FLAG_ALIVE) && !(parent.flags & FLAG_STUCK) && parent.serial == p.parentSerial)
-			return o;
-	}
 	float alpha = (p.flags & FLAG_STUCK) ? saturate(p.wet * 1.5f) : 1.0f;
 	o.film = (p.flags & FLAG_STUCK) ? ((p.flags & FLAG_ON_ACTOR) ? 2u : 1u) : 0u;
 	o.profile = p.profile;
 	o.vel = p.vel;
 
-	// Particle bodies stay as ellipsoids. Optional continuous parent-link tubes
-	// are rendered separately by VSCurveTube, so each link can be curved and
-	// subdivided without changing this per-particle draw.
-	float3 A = p.pos - EyePos;
-	float3 B = A;
+	// rope segment: a tapered tube to the particle emitted before it
+	bool rope = false;
+	float3 A = p.pos - EyePos, B = A;
+	float ra = p.radius, rb = p.radius;
+	if (RopeTubes > 0.5f && o.film == 0u && p.parentSerial != 0 && pr.stringiness > 0.05f) {
+		Particle q = Particles[p.parent];
+		if ((q.flags & FLAG_ALIVE) && q.serial == p.parentSerial) {
+			B = q.pos - EyePos;
+			rb = (q.flags & FLAG_STUCK) ? ra : q.radius;
+			float L = length(B - A);
+			float thin = saturate(max(p.rest, 0.05f) / max(L, 1e-3f));
+			float k = lerp(0.35f, 1.0f, sqrt(thin));  // stretched strands thin out
+			ra *= k;
+			rb *= k;
+			rope = true;
+		}
+	}
+
 	Splat sp = Splats[slot];
-	bool ellipsoid = (sp.flags & SPLAT_VALID) && sp.bound > 0.0f;
+	bool ellipsoid = !rope && (sp.flags & SPLAT_VALID) && sp.bound > 0.0f;
 
 	float3 centre = ellipsoid ? sp.c - EyePos : (A + B) * 0.5f;
-	float bound = ellipsoid ? sp.bound : p.radius;
+	float bound = ellipsoid ? sp.bound : max(ra, rb);
 	float w = max(mul(ViewProj, float4(centre, 1.0f)).w, 0.01f);
 	float pixR = bound * ProjScaleY * Screen.y * 0.5f / w;
 	float grow = 1.0f;
@@ -152,9 +153,9 @@ VSOut VSSurface(uint vid : SV_VertexID)
 		worldRel = centre + (ViewRight * (cc.x * 2.0f - 1.0f) + ViewUp * cc.y) * pad - v * bound;
 	} else {
 		o.kind = 0u;
-		float ra = p.radius * grow;
-		float rb = ra;
-		float rMax = ra;
+		ra *= grow;
+		rb *= grow;
+		float rMax = max(ra, rb);
 		if (all(B == A))
 			B = A - p.vel * (1.0f / 60.0f) * 0.75f;
 		float3 axis = B - A;
@@ -176,89 +177,6 @@ VSOut VSSurface(uint vid : SV_VertexID)
 
 	o.pos = mul(DrawViewProj, float4(worldRel, 1.0f));
 	o.rel = worldRel;
-	return o;
-}
-
-// Continuous strand between a particle and its validated parent (either solver).
-// Four ray-traced round-cone spans approximate a Hermite curve; velocity-based
-// endpoint tangents follow the particle stream instead of making straight links.
-// Projecting fixed camera axes onto the tangent plane keeps the raster bounds
-// frame stable as the strand bends through view-aligned directions.
-VSOut VSCurveTube(uint vid : SV_VertexID)
-{
-	VSOut o = (VSOut)0;
-	const uint kPieces = 4u;
-	const uint kVertsPerParticle = kPieces * 6u;
-	uint instance = vid / kVertsPerParticle;
-	uint piece = (vid / 6u) % kPieces;
-	uint corner = vid % 6u;
-	if (instance >= RangeCount)
-		return o;
-	uint slot = (RangeStart + instance) % Capacity;
-	Particle p = Particles[slot];
-	if ((p.flags & FLAG_ALIVE) == 0 || p.wet <= 0.0f || (p.flags & FLAG_STUCK) || p.parentSerial == 0)
-		return o;
-	Profile pr = Profiles[p.profile];
-	if (pr.stringiness <= 0.05f)
-		return o;
-	Particle q = Particles[p.parent];
-	if ((q.flags & FLAG_ALIVE) == 0 || q.serial != p.parentSerial || (q.flags & FLAG_STUCK))
-		return o;
-
-	float3 A = q.pos;
-	float3 B = p.pos;
-	float3 chord = B - A;
-	float chordLen = length(chord);
-	if (chordLen < 1e-3f)
-		return o;
-	float3 chordDir = chord / chordLen;
-	float3 v0 = dot(q.vel, q.vel) > 1e-5f ? normalize(q.vel) : chordDir;
-	float3 v1 = dot(p.vel, p.vel) > 1e-5f ? normalize(p.vel) : chordDir;
-	// Blend motion direction with the link direction to limit overshoot.
-	float3 m0 = normalize(lerp(chordDir, v0, 0.55f)) * chordLen;
-	float3 m1 = normalize(lerp(chordDir, v1, 0.55f)) * chordLen;
-	float t0 = float(piece) / float(kPieces);
-	float t1 = float(piece + 1u) / float(kPieces);
-	float t03 = t0 * t0 * t0, t02 = t0 * t0;
-	float t13 = t1 * t1 * t1, t12 = t1 * t1;
-	float3 a0 = (2*t03-3*t02+1)*A + (t03-2*t02+t0)*m0 + (-2*t03+3*t02)*B + (t03-t02)*m1;
-	float3 a1 = (2*t13-3*t12+1)*A + (t13-2*t12+t1)*m0 + (-2*t13+3*t12)*B + (t13-t12)*m1;
-	a0 -= EyePos;
-	a1 -= EyePos;
-	float ra = lerp(q.radius, p.radius, t0);
-	float rb = lerp(q.radius, p.radius, t1);
-	float rMax = max(ra, rb);
-	float w = max(mul(ViewProj, float4((a0 + a1) * 0.5f, 1.0f)).w, 0.01f);
-	float pixR = rMax * ProjScaleY * Screen.y * 0.5f / w;
-	float grow = pixR < MinPixelRadius ? MinPixelRadius / max(pixR, 1e-3f) : 1.0f;
-	ra *= grow;
-	rb *= grow;
-	rMax *= grow;
-
-	float3 axis = a1 - a0;
-	float axisLen = length(axis);
-	float3 ax = axisLen > 1e-4f ? axis / axisLen : chordDir;
-	float3 side = ViewRight - ax * dot(ViewRight, ax);
-	if (dot(side, side) < 1e-4f)
-		side = ViewUp - ax * dot(ViewUp, ax);
-	side = normalize(side);
-	float3 viewDir = normalize((a0 + a1) * 0.5f);
-	float pad = rMax * 1.2f;
-	static const float2 corners[6] = { float2(0,-1), float2(0,1), float2(1,1), float2(0,-1), float2(1,1), float2(1,-1) };
-	float2 cc = corners[corner];
-	float3 wr = lerp(a0 - ax * pad, a1 + ax * pad, cc.x) + side * pad * cc.y - viewDir * rMax;
-
-	o.kind = 0u;
-	o.a = a0;
-	o.b = a1;
-	o.radii = float2(ra, rb);
-	o.profile = p.profile;
-	o.vel = lerp(q.vel, p.vel, 0.5f);
-	o.film = 0u;
-	o.alpha = 1.0f / grow;
-	o.amount = 1.0f / (grow * grow * grow);
-	o.pos = mul(DrawViewProj, float4(wr, 1.0f));
-	o.rel = wr;
 	return o;
 }
 
@@ -289,8 +207,6 @@ VSOut VSBond(uint vid : SV_VertexID)
 	Particle q = Particles[bd.x];
 	if ((q.flags & FLAG_ALIVE) == 0 || q.serial != bd.y)
 		return o;
-	if (ActorBondMeshes > 0.5f && ((p.flags | q.flags) & FLAG_ON_ACTOR) != 0)
-		return o;  // those links are drawn by VSBondMesh instead
 	// draw once: the other end draws it if it holds the same link and has the lower serial
 	bool mutual = false;
 	[unroll] for (uint m = 0; m < BONDS_PER_PARTICLE; ++m) {
@@ -370,170 +286,6 @@ VSOut VSBond(uint vid : SV_VertexID)
 	o.amount = 1.0f / (grow * grow * grow);
 	o.pos = mul(DrawViewProj, float4(wr, 1.0f));
 	o.rel = wr;
-	return o;
-}
-
-// Velocity-aligned tapered trail for fast particles that have no live parent or web/drip bond.
-// Drawn as a separate ray-traced round cone so the particle keeps its normal anisotropic body.
-VSOut VSTrail(uint vid : SV_VertexID)
-{
-	VSOut o = (VSOut)0;
-	uint instance = vid / 6u;
-	uint corner = vid % 6u;
-	if (instance >= RangeCount || TrailEnabled < 0.5f || TrailLength <= 0.0f)
-		return o;
-	uint slot = (RangeStart + instance) % Capacity;
-	Particle p = Particles[slot];
-	if ((p.flags & FLAG_ALIVE) == 0 || p.wet <= 0.0f || (p.flags & (FLAG_STUCK | FLAG_ATTACHED | FLAG_MESH)) != 0)
-		return o;
-	float speed = length(p.vel);
-	if (speed <= TrailMinSpeed)
-		return o;
-
-	bool connected = false;
-	if (p.parentSerial != 0 && p.parent < Capacity) {
-		Particle parent = Particles[p.parent];
-		connected = (parent.flags & FLAG_ALIVE) != 0 && parent.wet > 0.0f && parent.serial == p.parentSerial;
-	}
-	if (!connected) {
-		[unroll] for (uint k = 0; k < BONDS_PER_PARTICLE; ++k) {
-			uint4 bd = Bonds[slot * BONDS_PER_PARTICLE + k];
-			if (bd.y != 0 && bd.x < Capacity) {
-				Particle q = Particles[bd.x];
-				connected = connected || ((q.flags & FLAG_ALIVE) != 0 && q.wet > 0.0f && q.serial == bd.y);
-			}
-		}
-	}
-	if (connected)
-		return o;
-
-	float fade = smoothstep(TrailMinSpeed, TrailMinSpeed * 2.0f, speed);
-	float3 A = p.pos - EyePos;
-	float3 B = A - p.vel * (TrailLength * fade / speed);
-	float ra = p.radius;
-	float rb = max(p.radius * TrailWidth, 0.005f);
-	float rMax = max(ra, rb);
-	float w = max(mul(ViewProj, float4((A + B) * 0.5f, 1.0f)).w, 0.01f);
-	float pixR = rMax * ProjScaleY * Screen.y * 0.5f / w;
-	float grow = pixR < MinPixelRadius ? MinPixelRadius / max(pixR, 1e-3f) : 1.0f;
-	ra *= grow;
-	rb *= grow;
-	rMax *= grow;
-
-	float3 v = normalize((A + B) * 0.5f);
-	float3 axis = B - A;
-	float axisLen = length(axis);
-	float3 ax = axisLen > 1e-4f ? axis / axisLen : ViewUp;
-	float3 side = cross(ax, v);
-	if (length(side) < 1e-4f) {
-		ax = ViewUp;
-		side = ViewRight;
-	} else {
-		side = normalize(side);
-	}
-	float pad = rMax * 1.15f;
-	static const float2 corners[6] = { float2(0, -1), float2(0, 1), float2(1, 1), float2(0, -1), float2(1, 1), float2(1, -1) };
-	float2 cc = corners[corner];
-	float3 wr = lerp(A - ax * pad, B + ax * pad, cc.x) + side * pad * cc.y - v * rMax;
-
-	o.kind = 0u;
-	o.a = A;
-	o.b = B;
-	o.radii = float2(ra, rb);
-	o.profile = p.profile;
-	o.vel = p.vel;
-	o.film = 0u;
-	o.alpha = 1.0f / grow;
-	o.amount = 1.0f / (grow * grow * grow);
-	o.pos = mul(DrawViewProj, float4(wr, 1.0f));
-	o.rel = wr;
-	return o;
-}
-
-// GPU-generated polygonal tubes for links touching skin-pinned particles. The ordinary
-// round-cone impostor path remains active for every other link.
-struct BondMeshOut
-{
-	float4 pos : SV_Position;
-	float3 rel : TEXCOORD0;
-	float3 normal : TEXCOORD1;
-	float  radius : TEXCOORD2;
-	nointerpolation uint profile : TEXCOORD3;
-	float3 vel : TEXCOORD4;
-};
-
-BondMeshOut VSBondMesh(uint vid : SV_VertexID)
-{
-	BondMeshOut o = (BondMeshOut)0;
-	const uint kSpans = 4u;
-	const uint kSides = 8u;
-	const uint kVertsPerSpan = kSides * 6u;
-	const uint kVertsPerBond = kSpans * kVertsPerSpan;
-	const uint kVertsPerParticle = BONDS_PER_PARTICLE * kVertsPerBond;
-	uint instance = vid / kVertsPerParticle;
-	uint k = (vid / kVertsPerBond) % BONDS_PER_PARTICLE;
-	uint span = (vid / kVertsPerSpan) % kSpans;
-	uint side = (vid / 6u) % kSides;
-	uint corner = vid % 6u;
-	if (instance >= RangeCount)
-		return o;
-	uint slot = (RangeStart + instance) % Capacity;
-	Particle p = Particles[slot];
-	if ((p.flags & FLAG_ALIVE) == 0 || p.wet <= 0.0f)
-		return o;
-	uint4 bd = Bonds[slot * BONDS_PER_PARTICLE + k];
-	if (bd.y == 0)
-		return o;
-	Particle q = Particles[bd.x];
-	if ((q.flags & FLAG_ALIVE) == 0 || q.serial != bd.y || ((p.flags | q.flags) & FLAG_ON_ACTOR) == 0)
-		return o;
-	bool mutual = false;
-	[unroll] for (uint m = 0; m < BONDS_PER_PARTICLE; ++m) {
-		uint4 qb = Bonds[bd.x * BONDS_PER_PARTICLE + m];
-		mutual = mutual || (qb.y == p.serial && qb.x == slot);
-	}
-	if (mutual && q.serial < p.serial)
-		return o;
-
-	Profile pr = Profiles[p.profile];
-	bool drip = asfloat(bd.w) < 0.0f;
-	float3 A = p.pos - EyePos;
-	float3 B = q.pos - EyePos;
-	float L = max(length(B - A), 1e-3f);
-	float birth = max(abs(asfloat(bd.w)), 0.05f);
-	float r0 = drip ? p.radius / (1.0f + pr.beadSize) * max(pr.webThickness, 0.05f) * 1.3f
-	                : min(p.radius, q.radius) * max(pr.webThickness, 0.05f);
-	float baseRadius = max(r0 * sqrt(saturate(birth / L)), 0.015f);
-	float t0 = float(span) / kSpans;
-	float t1 = float(span + 1u) / kSpans;
-	float3 ctrl = (A + B) * 0.5f + float3(0, 0, -1) * (drip ? 0.0f : pr.webSag * L * 0.3f);
-	float t = (corner == 0u || corner == 3u || corner == 5u) ? t0 : t1;
-	float3 center = (1 - t) * (1 - t) * A + 2 * (1 - t) * t * ctrl + t * t * B;
-	float3 tangent = normalize(2 * (1 - t) * (ctrl - A) + 2 * t * (B - ctrl));
-	float3 plane = cross(B - A, ctrl - (A + B) * 0.5f);
-	plane -= tangent * dot(plane, tangent);
-	if (dot(plane, plane) < 1e-8f) {
-		plane = ViewUp - tangent * dot(ViewUp, tangent);
-		if (dot(plane, plane) < 1e-8f)
-			plane = ViewRight - tangent * dot(ViewRight, tangent);
-	}
-	plane = normalize(plane);
-	float3 frameX = normalize(cross(tangent, plane));
-	float3 frameZ = normalize(cross(frameX, tangent));
-	uint radial = (corner == 2u || corner == 4u || corner == 5u) ? (side + 1u) % kSides : side;
-	float angle = 6.28318530718f * float(radial) / kSides;
-	float3 normal = frameX * cos(angle) + frameZ * sin(angle);
-	float profileRadius = 1.0f + 0.6f * (1.0f - sin(3.14159265f * t));
-	if (drip) {
-		profileRadius = t < 0.25f ? lerp(1.5f, 1.0f, t / 0.25f) : 1.0f + 0.6f * saturate((t - 0.75f) / 0.25f);
-	}
-	float3 worldRel = center + normal * baseRadius * profileRadius;
-	o.pos = mul(DrawViewProj, float4(worldRel, 1.0f));
-	o.rel = worldRel;
-	o.normal = normal;
-	o.radius = baseRadius * profileRadius;
-	o.profile = p.profile;
-	o.vel = (p.vel + q.vel) * 0.5f;
 	return o;
 }
 
@@ -690,39 +442,6 @@ SurfaceOut PSSurface(VSOut i)
 	return o;
 }
 
-SurfaceOut PSBondMesh(BondMeshOut i)
-{
-	float3 rd = normalize(i.rel);
-	float3 n = normalize(i.normal);
-	if (dot(n, rd) > 0.0f)
-		n = -n;
-	float dist = dot(i.rel, ViewForward);
-	float vis = 1.0f;
-	int2 px = int2(i.pos.xy);
-	float d = SceneDepth.Load(int3(px, 0));
-	if (!IsSky(d)) {
-		float sceneDist = dot(Reconstruct(i.pos.xy * Screen.zw, d), ViewForward);
-		float slack = DepthBias + FilmSlack;
-		vis = saturate((sceneDist + slack - dist) / max(slack, 0.25f));
-		if (vis <= 0.0f)
-			discard;
-	}
-	Profile pr = Profiles[i.profile];
-	float chord = 2.0f * i.radius * max(abs(dot(n, -rd)), 0.25f);
-	float thick = chord * vis * pr.thicknessScale;
-	float milk = saturate(pr.opacity * pr.surfaceMilkiness);
-	float3 bodyColor = pr.color * max(pr.brightness, 0.0f) * max(pr.actorBrightness, 0.0f);
-	SurfaceOut o;
-	o.depth = vis > 0.5f ? dist : NO_DEPTH;
-	o.thickness = thick;
-	o.matA = float4(bodyColor, milk) * thick;
-	o.matB = float4(pr.refraction, pr.specular, pr.toon > 0.5f ? pr.rim : pr.gloss / 512.0f, pr.smoothing) * thick;
-	o.weight = thick;
-	o.matC = float4(pr.toon, pr.toonBands, pr.outline, pr.highlightSize) * thick;
-	o.vel = float4(i.vel * thick, 0.0f);
-	return o;
-}
-
 float3 RayFor(float2 px)
 {
 	float2 uv = px * Screen.zw;
@@ -837,7 +556,6 @@ void CSAtrous(uint3 id : SV_DispatchThreadID)
 
 	float mu = EdgeMu;
 	float dSum = 0, dW = 0, tSum = 0, tW = 0;
-	float holeMin = NO_DEPTH, holeMax = 0.0f;
 	[unroll] for (int y = -2; y <= 2; ++y) {
 		[unroll] for (int x = -2; x <= 2; ++x) {
 			float w = kAtrous[abs(x)] * kAtrous[abs(y)];
@@ -846,13 +564,6 @@ void CSAtrous(uint3 id : SV_DispatchThreadID)
 			if (hasDepth && sd && s.x <= c.x + mu) {
 				dSum += max(s.x, c.x - mu) * w;
 				dW += w;
-			} else if (!hasDepth && sd && AtrousStep <= 2) {
-				// Fill only tiny rasterization gaps, and only when the surrounding fluid lies
-				// on one depth layer. Later, wider a-trous scales must not grow the silhouette.
-				dSum += s.x * w;
-				dW += w;
-				holeMin = min(holeMin, s.x);
-				holeMax = max(holeMax, s.x);
 			}
 			float wt = w;
 			if (hasDepth && sd) {
@@ -866,8 +577,6 @@ void CSAtrous(uint3 id : SV_DispatchThreadID)
 	float2 o = c;
 	if (hasDepth && dW > 0)
 		o.x = lerp(c.x, dSum / dW, level);
-	else if (!hasDepth && AtrousStep <= 2 && dW >= 0.25f && holeMax - holeMin <= mu)
-		o.x = dSum / dW;
 	o.y = lerp(c.y, tSum / max(tW, 1e-5f), levelT);
 	BlurOut[id.xy] = o;
 }

@@ -194,8 +194,8 @@ namespace FluidFX
 			ComPtr<ID3D11ShaderResourceView>  depthSRV, thickSRV, matASRV, matBSRV, weightSRV, matCSRV, velSRV, tmpSRV, smoothSRV;
 			ComPtr<ID3D11BlendState>          compositeMVBlend;  // colour blended + motion vectors replaced
 			ComPtr<ID3D11UnorderedAccessView> tmpUAV, smoothUAV;
-			ComPtr<ID3D11VertexShader>        vsSurface, vsFullscreen, vsBond, vsBondMesh, vsTrail, vsCurveTube;
-			ComPtr<ID3D11PixelShader>         psSurface, psBondMesh, psComposite;
+			ComPtr<ID3D11VertexShader>        vsSurface, vsFullscreen, vsBond;
+			ComPtr<ID3D11PixelShader>         psSurface, psComposite;
 			ComPtr<ID3D11ComputeShader>       csAtrous, csTemporal, csMinH, csMinV, csCurvature;
 			// stabilised scene depth, temporal history and its resolve target
 			ComPtr<ID3D11Texture2D>           stabTex, stabTmpTex, resolvedTex, histTex;

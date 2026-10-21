@@ -228,48 +228,6 @@ void PinToMesh(inout Particle p, uint t, float3 bc, float3 fromPos, float offset
 	p.vel = 0;
 }
 
-// Sweep a moving particle against the skinned mesh. Testing only the predicted endpoint lets a
-// fast particle tunnel through a thin body between frames. Walk the segment in radius-sized steps
-// and keep the earliest contact so the particle is placed on the side it approached from.
-bool MeshSweep(float3 fromPos, inout float3 toPos, float reach, float radius,
-	out uint triOut, out float3 baryOut, out float3 cpOut, out float3 normalOut)
-{
-	triOut = 0;
-	baryOut = float3(1, 0, 0);
-	cpOut = toPos;
-	normalOut = float3(0, 0, 1);
-	float3 travel = toPos - fromPos;
-	float travelLen = length(travel);
-	uint steps = (uint)clamp(ceil(travelLen / max(radius * 0.75f, 0.25f)), 1.0f, 48.0f);
-	[loop] for (uint step = 1; step <= steps; ++step) {
-		float3 samplePos = lerp(fromPos, toPos, (float)step / steps);
-		uint tri;
-		float3 bary, cp;
-		if (!MeshNearest(samplePos, reach, tri, bary, cp))
-			continue;
-
-		float3 a, b, c;
-		TriVerts(tri, a, b, c);
-		float3 ng = TriNormal(a, b, c);
-		float side = dot(fromPos - cp, ng);
-		if (abs(side) < 1e-4f)
-			side = dot(samplePos - cp, ng);
-		normalOut = side >= 0.0f ? ng : -ng;
-		triOut = tri;
-		baryOut = bary;
-		cpOut = cp;
-
-		// Slide the rest of the step along the surface instead of allowing it through the body.
-		float3 remainder = toPos - samplePos;
-		float inward = dot(remainder, normalOut);
-		if (inward < 0.0f)
-			remainder -= normalOut * inward;
-		toPos = cp + normalOut * radius + remainder;
-		return true;
-	}
-	return false;
-}
-
 // Position of an attached particle from its bones; false if either bone's actor is gone.
 bool AttachedPosition(Particle p, out float3 pos)
 {
@@ -433,7 +391,7 @@ void CSPredict(uint3 id : SV_DispatchThreadID)
 			uint t;
 			float3 bc, cp;
 			if (MeshNearest(p.pos, p.radius * MeshReach * 3.0f, t, bc, cp)) {
-				PinToMesh(p, t, bc, p.pos + p.normal, p.radius * 0.25f);
+				PinToMesh(p, t, bc, p.pos + p.normal, p.radius * 0.5f);
 			} else {
 				p.flags &= ~(FLAG_STUCK | FLAG_MESH);
 				p.vel = 0;
@@ -816,7 +774,7 @@ void CSFinalize(uint3 id : SV_DispatchThreadID)
 		Profile pr = Profiles[p.profile];
 		float3 moved = xi.xyz - p.pos;
 		float r = p.radius;
-		float hmin = r * ((p.flags & FLAG_MESH) ? 0.2f : 0.3f);
+		float hmin = r * 0.3f;
 		float hmax = r * max(pr.buildup, 0.3f);
 		float slump = pr.leveling * r * 2.0f * DeltaTime;
 		if (p.flags & FLAG_MESH) {
@@ -969,15 +927,18 @@ void CSFinalize(uint3 id : SV_DispatchThreadID)
 	if (MeshEnabled && p.age > 0.08f) {
 		uint t;
 		float3 bc, cp;
-		float3 hitNormal;
-		if (MeshSweep(p.pos, newPos, p.radius * MeshReach, p.radius, t, bc, cp, hitNormal)) {
+		if (MeshNearest(newPos, p.radius * MeshReach, t, bc, cp)) {
 			if (rnd < pr.adhesion || length(p.vel) < 40.0f) {
-				PinToMesh(p, t, bc, p.pos, p.radius * 0.25f);
+				PinToMesh(p, t, bc, p.pos, p.radius * 0.5f);
 				newPos = p.pos;
 			} else {
-				float inward = dot(p.vel, hitNormal);
-				if (inward < 0.0f)
-					p.vel = (p.vel - hitNormal * inward) * 0.9f - hitNormal * inward * 0.25f;
+				float3 a, b, c;
+				TriVerts(t, a, b, c);
+				float3 n = TriNormal(a, b, c);
+				if (dot(p.pos - cp, n) < 0)
+					n = -n;
+				p.vel = reflect(p.vel, n) * 0.25f;
+				newPos = cp + n * p.radius;
 			}
 			landed = true;
 		}
@@ -1004,7 +965,7 @@ void CSFinalize(uint3 id : SV_DispatchThreadID)
 						uint mt;
 						float3 mbc, mcp;
 						if (MeshNearest(newPos, max(p.radius * MeshReach * 3.0f, 3.0f), mt, mbc, mcp)) {
-							PinToMesh(p, mt, mbc, newPos + n * 2.0f, p.radius * 0.25f);
+							PinToMesh(p, mt, mbc, newPos + n * 2.0f, p.radius * 0.5f);
 							newPos = p.pos;
 						} else if (BodyAttach) {
 							p.pos = newPos;

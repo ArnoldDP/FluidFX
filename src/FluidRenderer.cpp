@@ -73,12 +73,8 @@ namespace FluidFX
 			float specularAA;
 			float ropeTubes;
 			float resScale[2];
-			float actorBondMeshes;
+			float coatActive;  // fluid on skin is drawn by the coating, not as particles
 			float pad2;
-		float trailEnabled;
-		float trailLength;
-		float trailWidth;
-		float trailMinSpeed;
 		};
 
 		// Everything this renderer touches on the immediate context, saved and put back afterwards.
@@ -300,21 +296,8 @@ namespace FluidFX
 			auto sVS = Compile(L"FluidSurface.hlsl", "VSSurface", "vs_5_0", err);
 			auto sPS = Compile(L"FluidSurface.hlsl", "PSSurface", "ps_5_0", err);
 			auto bVS = Compile(L"FluidSurface.hlsl", "VSBond", "vs_5_0", err);
-			auto bmVS = Compile(L"FluidSurface.hlsl", "VSBondMesh", "vs_5_0", err);
-			auto bmPS = Compile(L"FluidSurface.hlsl", "PSBondMesh", "ps_5_0", err);
-			auto trailVS = Compile(L"FluidSurface.hlsl", "VSTrail", "vs_5_0", err);
-			auto tVS = Compile(L"FluidSurface.hlsl", "VSCurveTube", "vs_5_0", err);
 			if (bVS) {
 				device->CreateVertexShader(bVS->GetBufferPointer(), bVS->GetBufferSize(), nullptr, surface.vsBond.ReleaseAndGetAddressOf());
-			}
-			if (bmVS && bmPS && SUCCEEDED(device->CreateVertexShader(bmVS->GetBufferPointer(), bmVS->GetBufferSize(), nullptr, surface.vsBondMesh.ReleaseAndGetAddressOf()))) {
-				device->CreatePixelShader(bmPS->GetBufferPointer(), bmPS->GetBufferSize(), nullptr, surface.psBondMesh.ReleaseAndGetAddressOf());
-			}
-			if (trailVS) {
-				device->CreateVertexShader(trailVS->GetBufferPointer(), trailVS->GetBufferSize(), nullptr, surface.vsTrail.ReleaseAndGetAddressOf());
-			}
-			if (tVS) {
-				device->CreateVertexShader(tVS->GetBufferPointer(), tVS->GetBufferSize(), nullptr, surface.vsCurveTube.ReleaseAndGetAddressOf());
 			}
 			auto at = Compile(L"FluidSurface.hlsl", "CSAtrous", "cs_5_0", err);
 			auto tp = Compile(L"FluidSurface.hlsl", "CSTemporal", "cs_5_0", err);
@@ -1000,12 +983,7 @@ namespace FluidFX
 				cb.filmSlack = s.filmDepthSlack;
 				cb.specularAA = s.specularAA ? 1.0f : 0.0f;
 				cb.ropeTubes = s.ropeTubes ? 1.0f : 0.0f;
-				cb.actorBondMeshes = (s.actorBondMeshes && !classic.active && surface.vsBondMesh && surface.psBondMesh) ? 1.0f : 0.0f;
-				cb.pad2 = (s.coat.enabled && coat.shadersOk && meshes.active && coat.uv) ? 1.0f : 0.0f;  // coating draws fluid on skin
-				cb.trailEnabled = (s.particleTrails && !classic.active && s.renderMode == 1 && surface.vsTrail) ? 1.0f : 0.0f;
-				cb.trailLength = std::clamp(s.trailLength, 0.0f, 20.0f);
-				cb.trailWidth = std::clamp(s.trailWidth, 0.02f, 0.8f);
-				cb.trailMinSpeed = std::clamp(s.trailMinSpeed, 1.0f, 1000.0f);
+				cb.coatActive = (s.coat.enabled && coat.shadersOk && meshes.active && coat.uv) ? 1.0f : 0.0f;  // coating draws fluid on skin
 				cb.resScale[0] = curResX;
 				cb.resScale[1] = curResY;
 				std::memcpy(m.pData, &cb, sizeof(cb));
@@ -1230,12 +1208,7 @@ namespace FluidFX
 			Surface fresh{};
 			fresh.vsSurface = sf.vsSurface;
 			fresh.vsFullscreen = sf.vsFullscreen;
-			fresh.vsBond = sf.vsBond;
-			fresh.vsBondMesh = sf.vsBondMesh;
-			fresh.vsTrail = sf.vsTrail;
-			fresh.vsCurveTube = sf.vsCurveTube;
 			fresh.psSurface = sf.psSurface;
-			fresh.psBondMesh = sf.psBondMesh;
 			fresh.psComposite = sf.psComposite;
 			fresh.csAtrous = sf.csAtrous;
 			fresh.csTemporal = sf.csTemporal;
@@ -1434,32 +1407,12 @@ namespace FluidFX
 		context->VSSetShader(sf.vsSurface.Get(), nullptr, 0);
 		context->PSSetShader(sf.psSurface.Get(), nullptr, 0);
 		context->Draw(a_count * 12, 0);
-		if (sf.vsTrail && a_settings.particleTrails && !classic.active) {
-			ID3D11ShaderResourceView* bondSlot[1] = { pbf.bondsSRV.Get() };
-			context->VSSetShaderResources(15, 1, bondSlot);
-			context->VSSetShader(sf.vsTrail.Get(), nullptr, 0);
-			context->PSSetShader(sf.psSurface.Get(), nullptr, 0);
-			context->Draw(a_count * 6, 0);
-			context->VSSetShaderResources(15, 1, nullSRV);
-		}
-		if (sf.vsCurveTube && a_settings.ropeTubes) {
-			// Smooth parent-linked curves for either solver. Both particle buffers carry
-			// the same validated parent/serial relation used by this shader.
-			context->VSSetShader(sf.vsCurveTube.Get(), nullptr, 0);
-			context->Draw(a_count * 4 * 6, 0);  // four Hermite spans per parent link
-		}
 		if (sf.vsBond && !classic.active) {
 			// web strands and drip links
 			ID3D11ShaderResourceView* bondSlot[1] = { pbf.bondsSRV.Get() };
 			context->VSSetShaderResources(15, 1, bondSlot);
 			context->VSSetShader(sf.vsBond.Get(), nullptr, 0);
 			context->Draw(a_count * 4 * 24, 0);  // 4 links x 4 curve segments x 6 vertices
-			if (a_settings.actorBondMeshes && sf.vsBondMesh && sf.psBondMesh) {
-				context->VSSetShader(sf.vsBondMesh.Get(), nullptr, 0);
-				context->PSSetShader(sf.psBondMesh.Get(), nullptr, 0);
-				context->Draw(a_count * 4 * 4 * 8 * 6, 0);  // 4 links x 4 spans x 8-sided mesh
-				context->PSSetShader(sf.psSurface.Get(), nullptr, 0);
-			}
 			context->VSSetShaderResources(15, 1, nullSRV);
 		}
 		context->OMSetRenderTargets(0, nullptr, nullptr);

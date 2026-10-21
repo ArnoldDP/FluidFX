@@ -26,7 +26,7 @@ namespace FluidFX
 		bodyAttach, attachReachScale, attachActorRange, meshAttach, meshReach, renderMode, renderStage, specularAA, drawUnjittered, cameraSource, surfaceSmoothing, maxBlurRadius,
 		pbfEnabled, pbfIterations, pbfKernelScale,
 		solver, substeps, classicIterations, capsuleScale, depthWorldOnly, actorMargin, meshAttachDistance, emitClearance, surfaceTracking, surfaceOffset,
-		renderRadiusScale, ropeTubes, actorBondMeshes, particleTrails, trailLength, trailWidth, trailMinSpeed, smoothIterations, edgeDepth, strandRoundness, curvatureIterations, curvatureStrength, edgeSoftness, normalRadius, thicknessSmoothing, temporalBlend, stretchAmount, maxStretch,
+		renderRadiusScale, ropeTubes, smoothIterations, edgeDepth, strandRoundness, curvatureIterations, curvatureStrength, edgeSoftness, normalRadius, thicknessSmoothing, temporalBlend, stretchAmount, maxStretch,
 		motionStretch, filmSpread, flattenWorldFilm, flattenActorFilm, shapeSmoothing, depthStabilize, depthBias, filmDepthSlack, coat)
 
 	std::filesystem::path Config::Root()

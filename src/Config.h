@@ -159,12 +159,7 @@ namespace FluidFX
 
 		// screen-space surface (ported from the old cum-shader renderer)
 		float renderRadiusScale{ 1.6f };   // drawn particle size relative to the simulated radius
-		bool  ropeTubes{ false };          // curved tubes along validated parent links (both solvers)
-		bool  actorBondMeshes{ false };    // GPU tube meshes for bonds touching actor-skinned particles
-	bool  particleTrails{ false };     // velocity trails behind disconnected FluidFX particles
-	float trailLength{ 4.0f };         // maximum trail length in game units
-	float trailWidth{ 0.15f };         // tail radius relative to particle radius
-	float trailMinSpeed{ 40.0f };      // speed where disconnected-particle trails begin
+		bool  ropeTubes{ false };          // draw strands as straight tubes between particles (off = old stretched particles)
 		int   smoothIterations{ 2 };       // a-trous rounds (each = 5 scales, 1..16 px)
 		float edgeDepth{ 2.0f };           // depth gap (units) the smoothing won't cross
 		float strandRoundness{ 0.7f };     // thin fluid gets less smoothing so strands stay round
